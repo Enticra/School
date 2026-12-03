@@ -7,7 +7,8 @@ export type PartType = 'mcq' | 'short' | 'long' | 'construct';
 export type BlueprintPart = { type: PartType; marks: number; set: number; answer: number };
 export type Blueprint = { maxMarks: number; time: string; parts: BlueprintPart[] };
 export type SavedPaper = { id: string; name: string; classId: string; classLabel: string; seed: number; createdAt: string; testId?: string; by?: string; byName?: string; blueprint?: Blueprint; subject?: string; grade?: number; pools?: Pools };
-export type Item = { q: string; key: string; chapter: string; opts?: string[] };
+/** asked: how many past board papers had this question (important questions). */
+export type Item = { q: string; key: string; chapter: string; opts?: string[]; asked?: number };
 export type Pools = Record<PartType, Item[]>;
 
 export const PART_TYPES: Record<PartType, { name: string }> = {

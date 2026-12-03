@@ -25,6 +25,7 @@ import { ClassesAndStandards, MyClass } from './showcase/Classes';
 import { StaffAttendance, StaffLeave } from './showcase/StaffDesk';
 import { StudentHomework, StudentReports, Teachers, TimetableView } from './showcase/School';
 import { PageHead } from './ui';
+import { ClassBooks, StudentBooks } from './showcase/Books';
 
 const TOKEN_KEY = 'enticra-school-token';
 const THEME_KEY = 'ent-theme';
@@ -35,7 +36,7 @@ const NAV: Record<Role, { label?: string; items: NavItem[] }[]> = {
   principal: [
     { items: [i('home', 'Today', 'home')] },
     { label: 'Daily', items: [i('attendance', 'Student attendance', 'check', 'attendance'), i('staffatt', 'Staff attendance', 'briefcase'), i('requests', 'Staff leave', 'inbox'), i('timetable', 'Timetable', 'grid')] },
-    { label: 'Academics', items: [i('tests', 'Tests and marks', 'pen', 'exams'), i('online', 'Online tests', 'list'), i('qbank', 'Question papers', 'layers'), i('examhall', 'Exams and hall tickets', 'calendar'), i('syllabus', 'Syllabus tracker', 'check'), i('reports', 'Report cards', 'file', 'reports'), i('insights', 'Analytics', 'chart')] },
+    { label: 'Academics', items: [i('tests', 'Tests and marks', 'pen', 'exams'), i('online', 'Online tests', 'list'), i('books', 'Class books', 'book'), i('qbank', 'Question papers', 'layers'), i('examhall', 'Exams and hall tickets', 'calendar'), i('syllabus', 'Syllabus tracker', 'check'), i('reports', 'Report cards', 'file', 'reports'), i('insights', 'Analytics', 'chart')] },
     { label: 'People', items: [i('classes', 'Classes and standards', 'grid'), i('teachers', 'Teachers', 'briefcase'), i('students', 'Students', 'users'), i('career', 'Career guidance', 'compass'), i('wellbeing', 'Counselling and health', 'heart'), i('certificates', 'Certificates', 'award'), i('records', 'Student records', 'database')] },
     { label: 'Parents', items: [i('messages', 'Parent messages', 'chat'), i('bot', 'WhatsApp bot', 'bot'), i('meetings', 'PTM and surveys', 'calendar'), i('broadcast', 'Broadcast and gallery', 'megaphone')] },
     { label: 'Office', items: [i('fees', 'Fees', 'rupee'), i('admissions', 'Admissions', 'door'), i('transport', 'Transport and gate', 'bus'), i('staff', 'Staff and payroll', 'briefcase'), i('campus', 'Campus services', 'box'), i('alumni', 'Alumni', 'cap')] },
@@ -44,14 +45,14 @@ const NAV: Record<Role, { label?: string; items: NavItem[] }[]> = {
   teacher: [
     { items: [i('home', 'Today', 'home')] },
     { label: 'Daily', items: [i('attendance', 'Attendance', 'check', 'attendance'), i('homework', 'Homework', 'book', 'homework'), i('requests', 'Leave and requests', 'inbox'), i('timetable', 'Timetable', 'grid')] },
-    { label: 'Academics', items: [i('tests', 'Tests and marks', 'pen', 'exams'), i('correction', 'AI correction', 'spark', 'aiGrading'), i('online', 'Online tests', 'list'), i('qbank', 'Question papers', 'layers'), i('examhall', 'Exams and hall tickets', 'calendar', undefined, (u) => !!u.examCoordinator), i('assistant', 'AI assistant', 'bot'), i('syllabus', 'Syllabus tracker', 'check'), i('reports', 'Report cards', 'file', 'reports'), i('insights', 'My analytics', 'chart')] },
+    { label: 'Academics', items: [i('tests', 'Tests and marks', 'pen', 'exams'), i('correction', 'AI correction', 'spark', 'aiGrading'), i('online', 'Online tests', 'list'), i('books', 'Class books', 'book'), i('qbank', 'Question papers', 'layers'), i('examhall', 'Exams and hall tickets', 'calendar', undefined, (u) => !!u.examCoordinator), i('assistant', 'AI assistant', 'bot'), i('syllabus', 'Syllabus tracker', 'check'), i('reports', 'Report cards', 'file', 'reports'), i('insights', 'My analytics', 'chart')] },
     { label: 'People', items: [i('myclass', 'My class', 'home'), i('students', 'My students', 'users'), i('career', 'Career guidance', 'compass'), i('messages', 'Parent messages', 'chat')] },
   ],
   parent: [
     { items: [i('home', 'My children', 'home'), i('messages', 'WhatsApp updates', 'chat'), i('connect', 'Meetings and requests', 'calendar'), i('timetable', 'Timetable', 'grid'), i('exams', 'Exams and hall tickets', 'pen'), i('reports', 'Report cards', 'file', 'reports'), i('fees', 'Fees', 'rupee'), i('bus', 'School bus', 'bus'), i('future', 'Future pathways', 'compass'), i('privacy', 'Data and photos', 'shield')] },
   ],
   student: [
-    { items: [i('home', 'Today', 'home'), i('homework', 'Homework', 'book'), i('timetable', 'Timetable', 'grid'), i('tests', 'Online tests', 'pen'), i('exams', 'Exams and hall ticket', 'calendar'), i('reports', 'Report cards', 'file', 'reports'), i('practice', 'Practice', 'layers'), i('doubts', 'Ask a doubt', 'bot'), i('progress', 'My progress', 'chart'), i('future', 'My future', 'compass')] },
+    { items: [i('home', 'Today', 'home'), i('homework', 'Homework', 'book'), i('books', 'My books', 'book'), i('timetable', 'Timetable', 'grid'), i('tests', 'Online tests', 'pen'), i('exams', 'Exams and hall ticket', 'calendar'), i('reports', 'Report cards', 'file', 'reports'), i('practice', 'Practice', 'layers'), i('doubts', 'Ask a doubt', 'bot'), i('progress', 'My progress', 'chart'), i('future', 'My future', 'compass')] },
   ],
   enticra_admin: [
     { items: [i('home', 'Schools', 'building')] },
@@ -183,6 +184,7 @@ function renderPage(role: Role, r: Route) {
     switch (r.page) {
       case 'tests': return <StudentTests />;
       case 'homework': return <StudentHomework />;
+      case 'books': return <StudentBooks />;
       case 'timetable': return <><PageHead eyebrow="Timetable" title="My timetable" lede="Your class timetable for the week, with the teacher for each period." /><TimetableView /></>;
       case 'exams': return <StudentExams />;
       case 'reports': return <StudentReports />;
@@ -209,6 +211,7 @@ function renderPage(role: Role, r: Route) {
     case 'classes': return role === 'principal' ? <ClassesAndStandards /> : <Dashboard />;
     case 'myclass': return role === 'teacher' ? <MyClass /> : <Dashboard />;
     case 'online': return <OnlineTests />;
+    case 'books': return <ClassBooks />;
     case 'qbank': return <QuestionBank />;
     case 'examhall': return <ExamHall />;
     case 'syllabus': return <Syllabus />;

@@ -305,6 +305,59 @@ export interface OnlineAttempt {
   answers: (number | null)[]; score: number; of: number; submittedAt: string;
 }
 
+export type PastQuestionType = 'mcq' | 'short' | 'long' | 'construct';
+
+/** One question read from a past paper. */
+export interface PastQuestion {
+  no: string;
+  text: string;
+  opts?: string[];
+  marks: number;
+  type: PastQuestionType;
+  chapter: string;
+  /** A short name for what the question asks, so the same question in another year can be matched. */
+  topic?: string;
+  /** A short model answer drafted by the AI; teachers check it before use. */
+  key?: string;
+}
+
+/** A previous year's board question paper a teacher uploaded. Only the questions are kept, not the page images. */
+export interface PastPaper {
+  id: string;
+  schoolId: string;
+  grade: number;
+  subject: string;
+  year: number;
+  session: string;
+  /** "SSLC March 2025" */
+  label: string;
+  files: number;
+  status: 'reading' | 'ready' | 'failed';
+  error?: string;
+  reader?: 'mock' | 'claude';
+  questions: PastQuestion[];
+  uploadedBy: string;
+  createdAt: string;
+  readAt?: string;
+}
+
+/**
+ * Book material for a class: a textbook or chapter PDF a teacher uploads, or a link to one
+ * (for example the free government textbook PDF). Students read it in the portal instead of
+ * carrying the book. The PDF itself is kept in the file store, not in this row.
+ */
+export interface Book {
+  id: string; schoolId: string; classIds: string[]; subject: string; title: string;
+  /** Optional: chapter, term or volume, e.g. "Term 1" or "Chapters 1 to 4". */
+  note: string;
+  kind: 'file' | 'link';
+  /** kind 'link': an https address. */
+  url?: string;
+  /** kind 'file': the original file name and its size in bytes. */
+  fileName?: string; size?: number;
+  addedBy: string; addedAt: string;
+}
+
 export interface Db {
   schools: School[];
   users: User[];
@@ -323,6 +376,8 @@ export interface Db {
   staffLeave: StaffLeave[];
   onlineTests: OnlineTest[];
   onlineAttempts: OnlineAttempt[];
+  pastPapers: PastPaper[];
+  books: Book[];
   exams: Exam[];
   marks: MarkSheet[];
   scripts: AnswerScript[];

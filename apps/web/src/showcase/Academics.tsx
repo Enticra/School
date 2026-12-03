@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { formatDate, isoDate } from '@enticra/core';
+import { SAME_QUESTION, formatDate, isoDate, questionSimilarity, type ImportantQuestion } from '@enticra/core';
 import { Icon, Loading, Modal, PageHead, Seg, relTime, useAction, useApp, useConfirm, useLoad } from '../ui';
 import type { Result } from '../api';
 import { DEFAULT_BP, PART_TYPES, PRESETS, PaperView, SAMPLE_POOLS, bpProblem, bpTotal, paperParts, paperQuestions, type Blueprint, type Item, type PartType, type Pools, type SavedPaper } from './Paper';
 import { WaBubble } from '../pages/Messages';
+import { PastPapers } from './PastPapers';
 import { TimetableView } from './School';
 import { Bar } from '../ui';
 import { Letterhead, PrintModal, QR, SHARED_SAMPLE, Stats, Table, Tabs, day, dayLabel, heat, pick, useDemo, useRoster, useTyping, type Shared } from './kit';
@@ -24,6 +25,18 @@ const STEMS: Record<string, string[]> = {
 type Level = 'Easy' | 'Medium' | 'Hard';
 /** One question in the bank: either a built-in one (sample or starter) or the school's own. */
 type BankQ = Item & { id: string; type: PartType; grade: number; subject: string; level: Level; source: string; own?: boolean; replaces?: string };
+const sameQ = (a: string, b: string) => questionSimilarity({ text: a }, { text: b }) >= SAME_QUESTION;
+const levelFor = (marks: number): Level => (marks >= 5 ? 'Hard' : marks >= 2 ? 'Medium' : 'Easy');
+/** Important questions first (most often asked), the rest turned by the seed so "Pick again" changes them. */
+function importantFirst(pools: Pools, seed: number): Pools {
+  const out = {} as Pools;
+  for (const t of Object.keys(pools) as PartType[]) {
+    const top = pools[t].filter((x) => x.asked).sort((a, b) => (b.asked ?? 0) - (a.asked ?? 0));
+    const rest = pools[t].filter((x) => !x.asked);
+    out[t] = [...top, ...rest.map((_, i) => rest[(i + seed) % rest.length])];
+  }
+  return out;
+}
 /** The school's own questions; built-in questions removed (hidden) or replaced by an edited copy (replaced). */
 type OwnBank = { own: BankQ[]; hidden: string[]; replaced?: string[] };
 const LEVELS: Level[] = ['Easy', 'Medium', 'Hard'];
@@ -61,7 +74,6 @@ export function QuestionBank() {
   const { toast } = useApp();
   const { api, go, session } = useApp();
   const viewOnly = session.user.role === 'principal';
-  const [assigned, setAssigned] = useDemo<string[]>('board-assigned', []);
   const [tab, setTab] = useState<'bank' | 'builder' | 'saved' | 'board'>('bank');
   const classes = useLoad(() => api.listClasses(), []);
   const all = classes.data ?? [];
@@ -75,6 +87,12 @@ export function QuestionBank() {
   const bank = [...base.filter((q) => !store.hidden.includes(q.id) && !(store.replaced ?? []).includes(q.id)), ...store.own.filter((q) => q.grade === grade && q.subject === subject)];
   const removedHere = base.filter((q) => store.hidden.includes(q.id)).length;
   const pools = toPools(bank);
+  const board = grade === 10 ? 'SSLC' : grade === 12 ? 'HSC' : null;
+  const important = useLoad(() => (board ? api.importantQuestions(grade, subject) : Promise.resolve(null)), [grade, subject, board]);
+  const recurring = useMemo(() => (important.data?.questions ?? []).filter((q) => q.count >= 2), [important.data]);
+  const [preferPast, setPreferPast] = useDemo<boolean>('paper-prefer-past', false);
+  const inBank = (q: ImportantQuestion) => bank.some((b) => sameQ(b.q, q.text));
+  const fromPast = (q: ImportantQuestion, id: string): BankQ => ({ id, type: q.type, grade, subject, chapter: q.chapter, q: q.text, key: q.key || 'Teacher to set.', opts: q.opts, level: levelFor(q.marks), source: `Past papers, asked ${q.count}×`, asked: q.count });
   const chapters = chaptersOf(grade, subject);
   const [chapter, setChapter] = useState('All');
   const [kind, setKind] = useState('All');
@@ -88,10 +106,21 @@ export function QuestionBank() {
   const papers = (viewOnly ? papersRaw : papersRaw.filter((p) => !p.by || p.by === session.user.id));
   const papersChecked = tests.data ? papers.map((p) => (p.testId && !tests.data!.some((e) => e.id === p.testId) ? { ...p, testId: undefined } : p)) : papers;
   const [bp, setBp] = useDemo<Blueprint>('paper-blueprint', DEFAULT_BP);
-  const problem = bpProblem(bp, pools);
+  // With "Put important questions first", questions asked in two or more past papers lead each part, even those not yet in the bank.
+  const ordered = useMemo(() => {
+    if (!preferPast || !recurring.length) return null;
+    const marked = bank.map((b) => ({ ...b, asked: recurring.find((r) => sameQ(b.q, r.text))?.count ?? b.asked }));
+    const extra = recurring.filter((r) => !marked.some((b) => sameQ(b.q, r.text))).map((r) => fromPast(r, `pq-${r.id}`));
+    return importantFirst(toPools([...marked, ...extra]), seed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferPast, recurring, bank.length, store, seed, grade, subject]);
+  const pickPools = ordered ?? pools;
+  const pickSeed = ordered ? 0 : seed;
+  const problem = bpProblem(bp, pickPools);
   const setPart = (type: PartType, k: 'marks' | 'set' | 'answer', v: number) => setBp({ ...bp, parts: bp.parts.map((p) => (p.type === type ? { ...p, [k]: Math.max(0, Math.round(v || 0)), ...(k === 'set' && p.answer > v ? { answer: Math.max(0, Math.round(v || 0)) } : {}) } : p)) });
   const preset = Object.entries(PRESETS).find(([, x]) => JSON.stringify(x.bp) === JSON.stringify(bp))?.[0] ?? 'custom';
-  const parts = built ? paperParts(seed, bp, pools) : [];
+  const parts = built ? paperParts(pickSeed, bp, pickPools) : [];
+  const askedInPaper = parts.flatMap((p) => p.items).filter((it) => it.asked).length;
   const coverage: Record<string, number> = {};
   for (const p of parts) for (const it of p.items.slice(0, p.answer)) coverage[it.chapter] = (coverage[it.chapter] ?? 0) + p.marks;
   const starters = parts.flatMap((p) => p.items).filter((it) => (it as BankQ).source === 'Starter').length;
@@ -101,13 +130,11 @@ export function QuestionBank() {
   const cls = here.find((c) => c.id === classId) ?? here[0];
   const [name, setName] = useState('Model Exam 1');
   const [viewing, setViewing] = useState<SavedPaper | null>(null);
-  const draft = (): SavedPaper | null => (cls ? { id: `pp${Date.now()}`, name: name.trim() || 'Model Exam', classId: cls.id, classLabel: cls.label, seed, createdAt: new Date().toISOString(), blueprint: bp, grade, subject, pools } : null);
+  const draft = (): SavedPaper | null => (cls ? { id: `pp${Date.now()}`, name: name.trim() || 'Model Exam', classId: cls.id, classLabel: cls.label, seed: pickSeed, createdAt: new Date().toISOString(), blueprint: bp, grade, subject, pools: pickPools } : null);
   const save = (p: SavedPaper) => { setPapers([{ ...p, by: p.by ?? session.user.id, byName: p.byName ?? session.user.name }, ...papersRaw.filter((x) => x.id !== p.id)]); tests.reload(); return p; };
   const types = session.school?.settings.examTypes ?? [];
   const [testFor, setTestFor] = useState<SavedPaper | null>(null);
   const [tf, setTf] = useState({ name: '', classId: '', date: '', type: '' });
-  const [practice, setPractice] = useState<string | null>(null);
-  const [pf, setPf] = useState({ classes: [] as string[], due: '' });
   const [confirm, confirmEl] = useConfirm();
   const testClasses = testFor ? forSubject(testFor.grade ?? 10, testFor.subject ?? 'Maths') : [];
   const makeTest = (p: SavedPaper) => { setTf({ name: p.name, classId: p.classId, date: '', type: types.find((t) => /model|pre-board/i.test(t)) ?? types[0] ?? '' }); setTestFor(p); };
@@ -139,7 +166,6 @@ export function QuestionBank() {
     toast('Question removed.');
   };
   const list = bank.filter((q) => (chapter === 'All' || q.chapter === chapter) && (kind === 'All' || q.type === kind));
-  const board = grade === 10 ? 'SSLC' : grade === 12 ? 'HSC' : null;
   const covered = chapters.filter((c) => bank.some((q) => q.chapter === c)).length;
 
   return (
@@ -153,7 +179,7 @@ export function QuestionBank() {
         <div className="field" style={{ width: 'auto' }}><label htmlFor="qb-s" className="label">Subject</label><select id="qb-s" className="input" style={{ width: 'auto' }} value={subject} onChange={(e) => { setSubject(e.target.value); setChapter('All'); }}>{subjects.map((s) => <option key={s}>{s}</option>)}</select></div>
       </div>
       <Stats items={[{ label: 'Questions', value: String(bank.length), foot: `Class ${grade} ${subject}` }, { label: 'Your own questions', value: String(bank.filter((q) => q.own).length), foot: `${store.own.length} across the school` }, { label: 'Saved papers', value: String(papersChecked.length) }, { label: 'Chapters covered', value: `${covered} of ${chapters.length}` }]} />
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'bank', label: 'Question bank' }, ...(viewOnly ? [] : [{ value: 'builder' as const, label: 'Paper builder' }]), { value: 'saved' as const, label: `Saved papers (${papersChecked.length})` }, ...(board && !viewOnly ? [{ value: 'board' as const, label: 'Previous board papers' }] : [])]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'bank', label: 'Question bank' }, ...(viewOnly ? [] : [{ value: 'builder' as const, label: 'Paper builder' }]), { value: 'saved' as const, label: `Saved papers (${papersChecked.length})` }, ...(board ? [{ value: 'board' as const, label: `Past ${board} papers` }] : [])]} />
 
       {tab === 'bank' && (
         <div className="card stack" style={{ gap: 14 }}>
@@ -194,9 +220,9 @@ export function QuestionBank() {
                   {bp.parts.map((p) => (
                     <tr key={p.type} style={p.set === 0 ? { opacity: .55 } : undefined}>
                       <td><b>{p.set ? `Part ${['I', 'II', 'III', 'IV'][bp.parts.filter((x) => x.set > 0).indexOf(p)] ?? ''}` : 'Not used'}</b></td>
-                      <td>{PART_TYPES[p.type].name}<div className="dim small">{pools[p.type].length} in the bank</div></td>
+                      <td>{PART_TYPES[p.type].name}<div className="dim small">{pickPools[p.type].length} {ordered ? 'to pick from' : 'in the bank'}</div></td>
                       <td className="r"><input aria-label={`${PART_TYPES[p.type].name} marks each`} type="number" min={0} max={20} className="input num" style={{ width: 70 }} value={p.marks} onChange={(e) => setPart(p.type, 'marks', Number(e.target.value))} /></td>
-                      <td className="r"><input aria-label={`${PART_TYPES[p.type].name} questions printed`} type="number" min={0} max={pools[p.type].length} className="input num" style={{ width: 70 }} value={p.set} onChange={(e) => setPart(p.type, 'set', Number(e.target.value))} /></td>
+                      <td className="r"><input aria-label={`${PART_TYPES[p.type].name} questions printed`} type="number" min={0} max={pickPools[p.type].length} className="input num" style={{ width: 70 }} value={p.set} onChange={(e) => setPart(p.type, 'set', Number(e.target.value))} /></td>
                       <td className="r"><input aria-label={`${PART_TYPES[p.type].name} questions to answer`} type="number" min={0} max={p.set} className="input num" style={{ width: 70 }} value={p.answer} onChange={(e) => setPart(p.type, 'answer', Number(e.target.value))} /></td>
                       <td className="r num">{p.answer} × {p.marks} = <b>{p.answer * p.marks}</b></td>
                     </tr>
@@ -210,6 +236,13 @@ export function QuestionBank() {
               <span className="eyebrow">Chapter coverage{built ? ' (marks a student can score)' : ''}</span>
               {chapters.map((c) => <Bar key={c} value={built ? Math.round(((coverage[c] ?? 0) / Math.max(1, ...Object.values(coverage))) * 100) : 0} label={c} sub={built ? `${coverage[c] ?? 0} marks · ${Math.round(((coverage[c] ?? 0) / Math.max(1, bpTotal(bp))) * 100)}%` : undefined} thresholds={[0, 0]} />)}
             </div>
+            {board && (
+              <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+                <input type="checkbox" checked={preferPast && recurring.length > 0} disabled={!recurring.length} onChange={(e) => setPreferPast(e.target.checked)} style={{ marginTop: 3 }} />
+                <span><b>Put important questions first</b><span className="dim small" style={{ display: 'block' }}>{recurring.length ? `${recurring.length} questions were asked in two or more past ${board} papers. They lead each part, most asked first.` : `Upload past ${board} papers in the Past ${board} papers tab to find the questions that come back.`}</span></span>
+              </label>
+            )}
+            {built && askedInPaper > 0 && <span className="small">★ {askedInPaper} question{askedInPaper > 1 ? 's' : ''} in this paper {askedInPaper > 1 ? 'were' : 'was'} asked in past {board} papers.</span>}
             {built && starters > 0 && <span className="small" style={{ color: 'var(--warn)' }}>{starters} starter question{starters > 1 ? 's are' : ' is'} in this paper. Edit them in the Question bank before you print.</span>}
             <div className="row">
               <button className="btn" disabled={!!problem} onClick={() => { if (built) setSeed(seed + 1); setBuilt(true); toast(`${bp.parts.reduce((t, p) => t + p.set, 0)} questions picked for Class ${grade} ${subject}.`); }}><Icon name="spark" size={18} />{built ? 'Pick again' : 'Auto-fill from the bank'}</button>
@@ -222,7 +255,7 @@ export function QuestionBank() {
             <h3>Paper preview</h3>
             {built && !problem ? (
               <div className="doc" style={{ fontSize: '.86rem' }}>
-                {parts.map((p) => <span key={p.title}><b>{p.title}</b>{`  ${p.answer} × ${p.marks} = ${p.answer * p.marks}\n`}{p.items.slice(0, 2).map((it) => `• ${it.q}\n`).join('')}{`  … ${p.items.length - 2 > 0 ? `${p.items.length - 2} more` : ''}\n\n`}</span>)}
+                {parts.map((p) => <span key={p.title}><b>{p.title}</b>{`  ${p.answer} × ${p.marks} = ${p.answer * p.marks}\n`}{p.items.slice(0, 2).map((it) => `${it.asked ? '★' : '•'} ${it.q}${it.asked ? ` (asked ${it.asked}×)` : ''}\n`).join('')}{`  … ${p.items.length - 2 > 0 ? `${p.items.length - 2} more` : ''}\n\n`}</span>)}
               </div>
             ) : <div className="empty">{problem ? 'Fix the marks allocation to see the paper.' : 'Pick questions to see the paper.'}</div>}
           </div>
@@ -244,15 +277,8 @@ export function QuestionBank() {
       )}
 
       {tab === 'board' && board && (
-        <div className="card">
-          <Table head={['Paper', 'Subject', 'Questions', 'Key', '']} rows={['March 2026', 'September 2025 (supplementary)', 'March 2025', 'March 2024', 'March 2023'].map((p) => {
-            const k = `${board} ${p} ${subject}`;
-            return [
-              <b key="p">{board} {p}</b>, subject, <span key="q" className="num">{subject === 'Maths' ? 47 : 42}</span>, <span key="k" className="pill ok">Official key</span>,
-              assigned.includes(k) ? <span key="b" className="row" style={{ flexWrap: 'nowrap' }}><span className="pill ok">✓ Assigned</span><button className="btn sm ghost" onClick={() => { setAssigned(assigned.filter((a) => a !== k)); toast(`${k} removed from practice.`); }}>Undo</button></span> : <button key="b" className="btn sm ghost" onClick={() => { setPf({ classes: here.map((c) => c.id), due: '' }); setPractice(k); }}>Assign as practice</button>,
-            ];
-          })} />
-        </div>
+        <PastPapers grade={grade} subject={subject} chapters={chapters} viewOnly={viewOnly} important={important.data} onChanged={important.reload} inBank={inBank}
+          onAdd={(qs) => { const at = Date.now(); setStore({ ...store, own: [...store.own, ...qs.map((q, i) => ({ ...fromPast(q, `oq${at}${i}`), own: true }))] }); toast(qs.length === 1 ? `Added to the Class ${grade} ${subject} question bank.` : `${qs.length} questions added to the Class ${grade} ${subject} question bank.`); }} />
       )}
       <PaperView paper={viewing} open={!!viewing} onClose={() => setViewing(null)} />
       <Modal open={!!editing} onClose={() => setEditing(null)} title={editing?.id ? 'Edit question' : `Add a question · Class ${grade} ${subject}`}>
@@ -285,13 +311,6 @@ export function QuestionBank() {
           </div>
           {testFor && <p className="dim small">The test is out of {bpTotal(testFor.blueprint ?? DEFAULT_BP)}, with marks for each question as in the paper. For choice questions, marks are entered against the questions the student answered. Nothing is sent to parents until you publish marks.</p>}
           <button className="btn" disabled={!tf.date || !tf.name.trim()}>Create test</button>
-        </form>
-      </Modal>
-      <Modal open={!!practice} onClose={() => setPractice(null)} title="Assign as practice">
-        <form className="stack" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); if (!pf.classes.length || !pf.due) return; setAssigned([...assigned, practice!]); setPractice(null); toast(`Assigned to ${pf.classes.map((id) => here.find((c) => c.id === id)?.label).join(', ')}, due ${formatDate(pf.due)}. Students see it under Practice.`); }}>
-          <div className="field"><span className="label">Classes</span><div className="row">{here.map((c) => <label key={c.id} className="row" style={{ gap: 6 }}><input type="checkbox" checked={pf.classes.includes(c.id)} onChange={() => setPf({ ...pf, classes: pf.classes.includes(c.id) ? pf.classes.filter((x) => x !== c.id) : [...pf.classes, c.id] })} />{c.label}</label>)}</div></div>
-          <div className="field"><label htmlFor="pf-due">Finish by</label><input id="pf-due" type="date" className="input" style={{ width: 200 }} required min={day(0)} value={pf.due} onChange={(e) => setPf({ ...pf, due: e.target.value })} /></div>
-          <button className="btn" disabled={!pf.classes.length || !pf.due}>Assign</button>
         </form>
       </Modal>
       {confirmEl}

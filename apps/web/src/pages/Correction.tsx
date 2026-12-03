@@ -350,17 +350,25 @@ function ClassPdf({ open, data, onClose, onChanged, onFinished }: { open: boolea
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<PdfJob | null>(null);
   const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState<{ sent: number; of: number } | null>(null);
   const [assign, setAssign] = useState<Record<number, string>>({});
   const [assigned, setAssigned] = useState<Set<number>>(new Set());
   const timer = useRef<number>();
-  useEffect(() => { if (open) { setFile(null); setJob(null); setAssign({}); setAssigned(new Set()); } return () => window.clearInterval(timer.current); }, [open]);
+  useEffect(() => { if (open) { setFile(null); setJob(null); setSent(null); setAssign({}); setAssigned(new Set()); } return () => window.clearInterval(timer.current); }, [open]);
 
   const start = async () => {
     if (!file) return;
     if (file.size > 55 * 1024 * 1024) return void toast('That PDF is larger than 55 MB. Scan at a lower quality, or split it into two PDFs.', 'err');
     setSending(true);
     try {
-      const { jobId } = await api.uploadClassPdf({ examId: data.exam.id, file: await readRaw(file) });
+      // Sent in parts of about 2 MB so a big scan passes the web proxy's request size limit.
+      const base64 = (await readRaw(file)).split(',')[1] ?? '';
+      const up = await api.startClassPdf({ examId: data.exam.id, size: file.size });
+      for (let i = 0; i < up.parts; i++) {
+        await api.sendClassPdfPart(up.uploadId, i, base64.slice(i * up.partSize, (i + 1) * up.partSize));
+        setSent({ sent: i + 1, of: up.parts });
+      }
+      const { jobId } = await api.finishClassPdf(up.uploadId);
       timer.current = window.setInterval(async () => {
         try {
           const j = await api.classPdfStatus(jobId);
@@ -368,7 +376,7 @@ function ClassPdf({ open, data, onClose, onChanged, onFinished }: { open: boolea
           if (j.status === 'done' || j.status === 'failed') { window.clearInterval(timer.current); setSending(false); if (j.status === 'done') onChanged(); }
         } catch (e) { window.clearInterval(timer.current); setSending(false); toast((e as Error).message, 'err'); }
       }, 1500);
-    } catch (e) { setSending(false); toast((e as Error).message, 'err'); }
+    } catch (e) { setSending(false); setSent(null); toast((e as Error).message, 'err'); }
   };
 
   const taken = new Set([...(job?.result?.uploaded.map((u) => u.studentId) ?? []), ...data.scripts.filter((s) => s.status === 'approved').map((s) => s.studentId)]);
@@ -387,7 +395,13 @@ function ClassPdf({ open, data, onClose, onChanged, onFinished }: { open: boolea
   return (
     <Modal open={open} onClose={onClose} title={`Upload class PDF · ${data.exam.subject} ${data.exam.name}`} wide>
       <div className="stack" style={{ gap: 14 }}>
-        {!job && (
+        {!job && sent && (
+          <div className="stack" aria-live="polite">
+            <div className="row between"><b>Uploading the PDF…</b><span className="num muted">{Math.round((sent.sent / sent.of) * 100)}%</span></div>
+            <div className="progress"><i style={{ width: `${(sent.sent / sent.of) * 100}%` }} /></div>
+          </div>
+        )}
+        {!job && !sent && (
           <>
             <label className="drop" style={{ cursor: 'pointer' }}>
               <input type="file" accept="application/pdf,.pdf" className="sr" onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ''; }} />

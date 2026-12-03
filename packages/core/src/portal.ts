@@ -1,11 +1,12 @@
 import type {
-  Activity, AnswerScript, AttendanceMark, AttendanceRecord, ClassRoom, Db, Exam, ExamHall, ExamPaper, ExamPlan, ExamSeat, ExamTiming, Homework, HomeworkSubmission, MarkSheet, NotifyKey, OnlineAttempt, OnlineTest,
-  LeaveKind, OutboundMessage, Question, ResponseGrade, Role, School, SchoolBranding, SchoolSettings, ScriptPage, StaffLeave, StaffMark, Student, User,
+  Activity, AnswerScript, AttendanceMark, AttendanceRecord, Book, ClassRoom, Db, Exam, ExamHall, ExamPaper, ExamPlan, ExamSeat, ExamTiming, Homework, HomeworkSubmission, MarkSheet, NotifyKey, OnlineAttempt, OnlineTest,
+  LeaveKind, OutboundMessage, PastPaper, PastQuestion, Question, ResponseGrade, Role, School, SchoolBranding, SchoolSettings, ScriptPage, StaffLeave, StaffMark, Student, User,
 } from './types';
 import { autoAcceptable, examMax, missingAnswerKeys, mockGrader, reconcileSimilar, scriptTotal, splitScripts, type Grader, type RosterEntry, type ScriptSplitter, type SplitGroup } from './grading';
 import { render } from './templates';
 import { allocateSeats, groupSittings } from './seating';
 import { pickQuestions } from './questions';
+import { PAST_PAPER_GRADES, PAST_SESSIONS, boardOf, cleanPastQuestions, mockPaperReader, rankImportant, type PaperReader } from './pastPapers';
 import { defaultSettings } from './seed';
 import { addDays, classLabel, examTimingFor, clone, hhmm, inWindow, isoDate, localDates, pct, round1, uid, academicYear } from './util';
 
@@ -15,6 +16,8 @@ export class PortalError extends Error {
 
 export interface PortalOptions {
   grader?: Grader;
+  /** Reads uploaded past question papers. */
+  paperReader?: PaperReader;
   now?: () => Date;
   /** Called after every write so the host can persist the database. */
   onChange?: (db: Db) => void;
@@ -24,6 +27,8 @@ export interface PortalOptions {
   splitter?: ScriptSplitter;
   /** Turns an uploaded class PDF into clean page images (the server converts PDFs; the demo cannot). */
   preparePdf?: (dataUrl: string) => Promise<ScriptPage[]>;
+  /** Where uploaded book PDFs are kept. The server uses a database table; the default keeps them in memory. */
+  files?: FileStore;
 }
 
 /** A whole-class PDF being split into scripts in the background. Kept in memory only. */
@@ -46,6 +51,31 @@ export interface ClassPdfJob {
   };
 }
 
+/** Stores files (book PDFs) as base64 outside the main data, so lists stay small. */
+export interface FileStore {
+  put(id: string, schoolId: string, file: StoredFile): void | Promise<void>;
+  get(id: string): StoredFile | null | Promise<StoredFile | null>;
+  remove(id: string): void | Promise<void>;
+}
+export interface StoredFile { type: string; base64: string }
+
+/** Keeps files in memory: for tests and the in-browser demo, where they last until the page reloads. */
+export function memoryFileStore(): FileStore {
+  const m = new Map<string, StoredFile>();
+  return { put: (id, _s, f) => { m.set(id, f); }, get: (id) => m.get(id) ?? null, remove: (id) => { m.delete(id); } };
+}
+
+/** Book PDFs travel in parts of this many base64 characters (about 2.2 MB), well under proxy body limits. */
+export const BOOK_PART = 3_000_000;
+/** Largest whole-class answer-script PDF. */
+export const CLASS_PDF_MAX_BYTES = 55 * 1024 * 1024;
+/** Largest single book PDF. */
+export const BOOK_MAX_BYTES = 40 * 1024 * 1024;
+/** All book PDFs of one school together. */
+export const BOOK_SCHOOL_BYTES = 400 * 1024 * 1024;
+const b64Len = (bytes: number) => 4 * Math.ceil(bytes / 3);
+const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
 const HEX = /^#[0-9a-f]{6}$/i;
 const TT_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const TT_PERIODS = ['9:00', '9:45', '10:30', '11:30', '12:15', '2:00', '2:45', '3:30'];
@@ -59,8 +89,12 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
  */
 export class Portal {
   grader: Grader;
+  paperReader: PaperReader;
+  /** Past papers being read right now, by id (tests wait on these). */
+  readonly pastReads = new Map<string, Promise<void>>();
   private now: () => Date;
   private pdfJobs = new Map<string, ClassPdfJob>();
+  private classUploads = new Map<string, { actorId: string; examId: string; size: number; parts: (string | undefined)[]; startedAt: number }>();
   constructor(public db: Db, private opts: PortalOptions = {}) {
     this.grader = opts.grader ?? mockGrader;
     this.now = opts.now ?? (() => new Date());
@@ -75,7 +109,19 @@ export class Portal {
     this.db.staffLeave ??= [];
     this.db.onlineTests ??= [];
     this.db.onlineAttempts ??= [];
+    this.db.pastPapers ??= [];
+    this.paperReader = opts.paperReader ?? mockPaperReader;
+    // A paper still "reading" when the server started was cut off by a restart.
+    for (const p of this.db.pastPapers) if (p.status === 'reading') Object.assign(p, { status: 'failed', error: 'Reading stopped because the server restarted. Delete it and upload it again.' });
+    this.db.books ??= [];
+    this.files = opts.files ?? memoryFileStore();
   }
+
+  private files: FileStore;
+  /** Book uploads in progress, by upload id. Kept in memory: an upload lost to a restart is simply started again. */
+  private uploads = new Map<string, { actorId: string; book: Book; parts: (string | undefined)[]; startedAt: number }>();
+  /** The last book file read, so reading it part by part does not fetch it from the database each time. */
+  private lastFile: { id: string; file: StoredFile } | null = null;
 
   // ---------------------------------------------------------------- guards
 
@@ -783,6 +829,252 @@ export class Portal {
     return { score, of: attempt.of, answers: clean, review: t.questions.map((q) => ({ answer: q.answer, why: q.why })) };
   }
 
+  // ---------------------------------------------------------------- past board papers
+
+  private pastSchool(actor: User): School {
+    this.role(actor, 'teacher', 'principal');
+    return this.school(actor);
+  }
+
+  private pastView(p: PastPaper) {
+    return { ...p, uploadedByName: this.userById(p.uploadedBy)?.name ?? '' };
+  }
+
+  /** Past board papers the school uploaded, newest year first. Teachers and the principal see every paper in the school. */
+  listPastPapers(actor: User, opts: { grade?: number; subject?: string } = {}) {
+    const school = this.pastSchool(actor);
+    return this.db.pastPapers
+      .filter((p) => p.schoolId === school.id && (opts.grade == null || p.grade === opts.grade) && (!opts.subject || p.subject === opts.subject))
+      .sort((a, b) => b.year - a.year || b.createdAt.localeCompare(a.createdAt))
+      .map((p) => this.pastView(p));
+  }
+
+  /**
+   * Upload a previous year's question paper (a PDF or page photos). It is stored as "reading" at once;
+   * the reader lists its questions in the background, and the paper turns "ready" or "failed".
+   * Page images are not kept, only the questions.
+   */
+  uploadPastPaper(actor: User, input: { grade: number; subject: string; year: number; session: string; chapters?: string[]; pages: ScriptPage[] }) {
+    const school = this.pastSchool(actor);
+    const grade = Number(input.grade);
+    if (!(PAST_PAPER_GRADES as readonly number[]).includes(grade)) throw new PortalError(400, 'Past papers are for Class 10 (SSLC) and Class 12 (HSC).');
+    const subject = String(input.subject ?? '').trim();
+    if (!this.db.classes.some((c) => c.schoolId === school.id && c.grade === grade && c.subjects.includes(subject))) throw new PortalError(400, `No Class ${grade} in your school studies ${subject || 'that subject'}.`);
+    const year = Math.round(Number(input.year));
+    if (!(year >= 2000 && year <= this.now().getFullYear())) throw new PortalError(400, 'Pick the year the paper was set.');
+    const session = (PAST_SESSIONS as readonly string[]).includes(input.session) ? input.session : 'March';
+    const pages = Array.isArray(input.pages) ? input.pages.filter((p) => p?.dataUrl || p?.transcript) : [];
+    if (!pages.length) throw new PortalError(400, 'Add the question paper as a PDF or photos of its pages.');
+    if (pages.length > 40) throw new PortalError(400, 'Add at most 40 photos. For a longer paper, upload it as one PDF.');
+    const label = `${boardOf(grade)} ${session} ${year}`;
+    if (this.db.pastPapers.some((p) => p.schoolId === school.id && p.grade === grade && p.subject === subject && p.label === label)) throw new PortalError(409, `${label} ${subject} is already uploaded. Delete it first to upload it again.`);
+    const paper: PastPaper = { id: uid('pst'), schoolId: school.id, grade, subject, year, session, label, files: pages.length, status: 'reading', questions: [], uploadedBy: actor.id, createdAt: this.now().toISOString() };
+    this.db.pastPapers.push(paper);
+    this.audit(actor, school.id, 'pastpaper.uploaded', `Class ${grade} ${subject}: ${label}`);
+    this.changed();
+    const chapters = (Array.isArray(input.chapters) ? input.chapters : []).map((c) => String(c).trim()).filter(Boolean).slice(0, 40);
+    const run = this.readPastPaper(paper.id, pages, chapters).finally(() => this.pastReads.delete(paper.id));
+    this.pastReads.set(paper.id, run);
+    return this.pastView(paper);
+  }
+
+  private async readPastPaper(id: string, pages: ScriptPage[], chapters: string[]) {
+    const p0 = this.db.pastPapers.find((x) => x.id === id);
+    if (!p0) return;
+    let questions: PastQuestion[] = [];
+    let error: string | undefined;
+    try {
+      questions = cleanPastQuestions(await this.paperReader.read({ grade: p0.grade, subject: p0.subject, label: p0.label, chapters, pages }), chapters);
+      if (!questions.length) error = 'No questions were found. Check that the file is the question paper and the pages are clear, then upload it again.';
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'The paper could not be read.';
+    }
+    // The paper may have been deleted while it was being read.
+    const p = this.db.pastPapers.find((x) => x.id === id);
+    if (!p) return;
+    Object.assign(p, error ? { status: 'failed', error, questions: [] } : { status: 'ready', error: undefined, questions }, { reader: this.paperReader.name, readAt: this.now().toISOString() });
+    this.changed();
+  }
+
+  /** The teacher who uploaded a paper, or the principal, can delete it. */
+  deletePastPaper(actor: User, paperId: string) {
+    const school = this.pastSchool(actor);
+    const p = this.db.pastPapers.find((x) => x.id === paperId && x.schoolId === school.id);
+    if (!p) throw new PortalError(404, 'Paper not found.');
+    if (actor.role !== 'principal' && p.uploadedBy !== actor.id) throw new PortalError(403, 'Only the teacher who uploaded it, or the principal, can delete this paper.');
+    this.db.pastPapers = this.db.pastPapers.filter((x) => x.id !== p.id);
+    this.audit(actor, school.id, 'pastpaper.deleted', `Class ${p.grade} ${p.subject}: ${p.label}`);
+    this.changed();
+    return { ok: true };
+  }
+
+  /** Questions from the ready past papers of a standard and subject, grouped and ranked by how often they were asked. */
+  importantQuestions(actor: User, grade: number, subject: string) {
+    const school = this.pastSchool(actor);
+    const papers = this.db.pastPapers.filter((p) => p.schoolId === school.id && p.grade === Number(grade) && p.subject === subject);
+    const ready = papers.filter((p) => p.status === 'ready');
+    return { papers: ready.length, reading: papers.filter((p) => p.status === 'reading').length, questions: rankImportant(ready) };
+  }
+
+  // ---------------------------------------------------------------- class books
+
+  /** Classes and subject for a book. Teachers add books for classes they teach, in a subject they teach or for the class they advise. */
+  private bookInput(actor: User, input: { classIds?: string[]; subject?: string; title?: string; note?: string }) {
+    this.role(actor, 'teacher', 'principal');
+    if (!input.title?.trim()) throw new PortalError(400, 'Write the book’s name, for example "Mathematics Volume 1".');
+    if (input.title.trim().length > 120) throw new PortalError(400, 'Keep the book’s name under 120 letters.');
+    if (!input.classIds?.length) throw new PortalError(400, 'Pick at least one class.');
+    const classes = [...new Set(input.classIds)].map((id) => this.classFor(actor, id));
+    if (!input.subject || !classes.every((c) => c.subjects.includes(input.subject!))) throw new PortalError(400, 'Pick a subject taught in every class you chose.');
+    if (actor.role === 'teacher' && !(actor.subjects ?? []).includes(input.subject) && !classes.every((c) => c.classTeacherId === actor.id)) {
+      throw new PortalError(403, 'You can add books only in subjects you teach, or for the class you are class advisor of.');
+    }
+    return { classIds: classes.map((c) => c.id), subject: input.subject, title: input.title.trim(), note: (input.note ?? '').trim().slice(0, 120) };
+  }
+
+  /** A book the actor can see: one for a class they teach, or their own (or their child's) class. */
+  private bookFor(actor: User, bookId: string): Book {
+    const b = this.db.books.find((x) => x.id === bookId);
+    if (!b) throw new PortalError(404, 'Book not found.');
+    const school = this.school(actor, b.schoolId);
+    const mine = this.listClasses(actor).map((c) => c.id);
+    if (b.schoolId !== school.id || !b.classIds.some((id) => mine.includes(id))) throw new PortalError(403, 'This book is not for your class.');
+    return b;
+  }
+
+  private canEditBook(actor: User, b: Book) { return actor.role === 'principal' || (actor.role === 'teacher' && b.addedBy === actor.id); }
+
+  private bookEditable(actor: User, bookId: string): Book {
+    this.role(actor, 'teacher', 'principal');
+    const b = this.bookFor(actor, bookId);
+    if (!this.canEditBook(actor, b)) throw new PortalError(403, 'Only the teacher who added this book, or the principal, can change it.');
+    return b;
+  }
+
+  private bookRow(actor: User, b: Book) {
+    return {
+      ...b,
+      classLabel: b.classIds.map((id) => this.db.classes.find((c) => c.id === id)).filter((c): c is ClassRoom => !!c).map(classLabel).join(', '),
+      addedByName: this.userById(b.addedBy)?.name ?? '',
+      parts: b.kind === 'file' ? Math.ceil(b64Len(b.size ?? 0) / BOOK_PART) : 0,
+      canEdit: this.canEditBook(actor, b),
+    };
+  }
+
+  private schoolBookBytes(schoolId: string) {
+    const pending = [...this.uploads.values()].filter((u) => u.book.schoolId === schoolId).reduce((n, u) => n + (u.book.size ?? 0), 0);
+    return this.db.books.filter((b) => b.schoolId === schoolId).reduce((n, b) => n + (b.size ?? 0), 0) + pending;
+  }
+
+  /** Books for the actor's classes, by subject then name. */
+  listBooks(actor: User, opts: { classId?: string } = {}) {
+    const school = this.school(actor);
+    const mine = this.listClasses(actor).map((c) => c.id);
+    return this.db.books
+      .filter((b) => b.schoolId === school.id && b.classIds.some((id) => mine.includes(id)) && (!opts.classId || b.classIds.includes(opts.classId)))
+      .sort((a, b) => a.subject.localeCompare(b.subject) || a.title.localeCompare(b.title, undefined, { numeric: true }))
+      .map((b) => this.bookRow(actor, b));
+  }
+
+  /** Add a link to a book that is already online, such as the free government textbook PDF. */
+  addBookLink(actor: User, input: { classIds: string[]; subject: string; title: string; note?: string; url: string }) {
+    const v = this.bookInput(actor, input);
+    const school = this.school(actor);
+    let url: URL;
+    try { url = new URL(String(input.url ?? '').trim()); } catch { throw new PortalError(400, 'Paste the full web address, starting with https://'); }
+    if (url.protocol !== 'https:' || url.href.length > 2000) throw new PortalError(400, 'Paste the full web address, starting with https://');
+    const b: Book = { id: uid('bk'), schoolId: school.id, ...v, kind: 'link', url: url.href, addedBy: actor.id, addedAt: this.now().toISOString() };
+    this.db.books.push(b);
+    this.audit(actor, school.id, 'book.added', `${b.subject}: ${b.title} (link)`);
+    this.changed();
+    return this.bookRow(actor, b);
+  }
+
+  /** Start uploading a book PDF. The browser then sends it in parts and calls finishBookUpload. */
+  startBookUpload(actor: User, input: { classIds: string[]; subject: string; title: string; note?: string; fileName: string; size: number; type?: string }) {
+    const v = this.bookInput(actor, input);
+    const school = this.school(actor);
+    const size = Number(input.size);
+    const name = String(input.fileName ?? '').trim();
+    if (!/\.pdf$/i.test(name) && input.type !== 'application/pdf') throw new PortalError(400, 'Upload the book as a PDF file.');
+    if (!Number.isInteger(size) || size < 5) throw new PortalError(400, 'This file is empty.');
+    if (size > BOOK_MAX_BYTES) throw new PortalError(400, `This PDF is ${Math.round(size / 1048576)} MB. Upload books of up to ${BOOK_MAX_BYTES / 1048576} MB, or split it into chapters.`);
+    const cutoff = Date.now() - 60 * 60_000;
+    for (const [id, u] of this.uploads) if (u.startedAt < cutoff) this.uploads.delete(id);
+    if (this.schoolBookBytes(school.id) + size > BOOK_SCHOOL_BYTES) throw new PortalError(409, `Your school’s book space (${BOOK_SCHOOL_BYTES / 1048576} MB) is full. Remove old books, or add a link to the book instead.`);
+    const book: Book = { id: uid('bk'), schoolId: school.id, ...v, kind: 'file', fileName: name.slice(0, 160) || 'book.pdf', size, addedBy: actor.id, addedAt: this.now().toISOString() };
+    const parts = Math.ceil(b64Len(size) / BOOK_PART);
+    this.uploads.set(book.id, { actorId: actor.id, book, parts: new Array(parts).fill(undefined), startedAt: Date.now() });
+    return { uploadId: book.id, partSize: BOOK_PART, parts };
+  }
+
+  private uploadFor(actor: User, uploadId: string) {
+    const u = this.uploads.get(uploadId);
+    if (!u || u.actorId !== actor.id) throw new PortalError(404, 'This upload has expired. Please upload the book again.');
+    return u;
+  }
+
+  /** One part of a book PDF, as base64. Every part but the last is exactly BOOK_PART characters. */
+  sendBookPart(actor: User, uploadId: string, index: number, data: string) {
+    const u = this.uploadFor(actor, uploadId);
+    const last = u.parts.length - 1;
+    if (!Number.isInteger(index) || index < 0 || index > last) throw new PortalError(400, 'That part of the file is out of range.');
+    const expected = index < last ? BOOK_PART : b64Len(u.book.size!) - BOOK_PART * last;
+    if (typeof data !== 'string' || data.length !== expected || !B64.test(data)) throw new PortalError(400, 'Part of the file did not arrive whole. Please try again.');
+    u.parts[index] = data;
+    return { received: u.parts.filter((p) => p !== undefined).length, of: u.parts.length };
+  }
+
+  /** Save the uploaded PDF and show it to the classes' students. */
+  async finishBookUpload(actor: User, uploadId: string) {
+    const u = this.uploadFor(actor, uploadId);
+    if (u.parts.some((p) => p === undefined)) throw new PortalError(409, 'Some of the file has not arrived yet.');
+    const base64 = u.parts.join('');
+    if (!base64.startsWith('JVBERi')) { this.uploads.delete(uploadId); throw new PortalError(400, 'This file is not a PDF. Save the book as a PDF and upload it again.'); }
+    // Check again: someone else may have filled the school's space during the upload.
+    this.uploads.delete(uploadId);
+    if (this.schoolBookBytes(u.book.schoolId) + u.book.size! > BOOK_SCHOOL_BYTES) throw new PortalError(409, `Your school’s book space (${BOOK_SCHOOL_BYTES / 1048576} MB) is full. Remove old books first.`);
+    await this.files.put(u.book.id, u.book.schoolId, { type: 'application/pdf', base64 });
+    this.db.books.push(u.book);
+    this.audit(actor, u.book.schoolId, 'book.added', `${u.book.subject}: ${u.book.title} (${Math.max(1, Math.round(u.book.size! / 1048576))} MB PDF)`);
+    this.changed();
+    return this.bookRow(actor, u.book);
+  }
+
+  /** Rename a book, or change its classes or subject. */
+  updateBook(actor: User, bookId: string, input: { classIds: string[]; subject: string; title: string; note?: string }) {
+    const b = this.bookEditable(actor, bookId);
+    Object.assign(b, this.bookInput(actor, input));
+    this.audit(actor, b.schoolId, 'book.updated', `${b.subject}: ${b.title}`);
+    this.changed();
+    return this.bookRow(actor, b);
+  }
+
+  async removeBook(actor: User, bookId: string) {
+    const b = this.bookEditable(actor, bookId);
+    if (b.kind === 'file') await this.files.remove(b.id);
+    if (this.lastFile?.id === b.id) this.lastFile = null;
+    this.db.books = this.db.books.filter((x) => x.id !== b.id);
+    this.audit(actor, b.schoolId, 'book.removed', `${b.subject}: ${b.title}`);
+    this.changed();
+    return { removed: b.title };
+  }
+
+  /** One part of a book PDF, for reading. The browser joins the parts and opens the PDF. */
+  async readBookPart(actor: User, bookId: string, index = 0) {
+    const b = this.bookFor(actor, bookId);
+    if (b.kind !== 'file') throw new PortalError(400, 'This book is a link. Open it from the book list.');
+    let file = this.lastFile?.id === b.id ? this.lastFile.file : null;
+    if (!file) {
+      file = await this.files.get(b.id);
+      if (!file) throw new PortalError(404, 'The file for this book is missing. Ask your teacher to upload it again.');
+      this.lastFile = { id: b.id, file };
+    }
+    const parts = Math.max(1, Math.ceil(file.base64.length / BOOK_PART));
+    if (!Number.isInteger(index) || index < 0 || index >= parts) throw new PortalError(400, 'That part of the file is out of range.');
+    return { index, parts, type: file.type, data: file.base64.slice(index * BOOK_PART, (index + 1) * BOOK_PART) };
+  }
+
   // ---------------------------------------------------------------- exams and marks
 
   listExams(actor: User, opts: { classId?: string } = {}) {
@@ -1023,17 +1315,66 @@ export class Portal {
   }
 
   /**
-   * Upload one PDF holding a whole class's answer scripts. Runs in the background: the pages are
-   * converted, each student's first page is found by the name or register number written on it,
-   * matched to the class list, and saved as that student's script. Poll classPdfStatus.
+   * Start uploading one PDF holding a whole class's answer scripts. The browser sends it in parts
+   * (so it passes the web proxy's size limit) and then calls finishClassPdf.
    */
-  uploadClassPdf(actor: User, input: { examId: string; file: string }) {
+  startClassPdf(actor: User, input: { examId: string; size: number }) {
+    const exam = this.classPdfExam(actor, input.examId);
+    const size = Number(input.size);
+    if (!Number.isInteger(size) || size < 5) throw new PortalError(400, 'This file is empty.');
+    if (size > CLASS_PDF_MAX_BYTES) throw new PortalError(400, `This PDF is ${Math.round(size / 1048576)} MB. Upload up to ${CLASS_PDF_MAX_BYTES / 1048576} MB, or split the class into two PDFs.`);
+    const cutoff = Date.now() - 60 * 60_000;
+    for (const [id, u] of this.classUploads) if (u.startedAt < cutoff) this.classUploads.delete(id);
+    const id = uid('cpu');
+    const parts = Math.ceil(b64Len(size) / BOOK_PART);
+    this.classUploads.set(id, { actorId: actor.id, examId: exam.id, size, parts: new Array(parts).fill(undefined), startedAt: Date.now() });
+    return { uploadId: id, partSize: BOOK_PART, parts };
+  }
+
+  private classUploadFor(actor: User, uploadId: string) {
+    const u = this.classUploads.get(uploadId);
+    if (!u || u.actorId !== actor.id) throw new PortalError(404, 'This upload has expired. Please upload the PDF again.');
+    return u;
+  }
+
+  /** One part of the class PDF, as base64. Every part but the last is exactly BOOK_PART characters. */
+  sendClassPdfPart(actor: User, uploadId: string, index: number, data: string) {
+    const u = this.classUploadFor(actor, uploadId);
+    const last = u.parts.length - 1;
+    if (!Number.isInteger(index) || index < 0 || index > last) throw new PortalError(400, 'That part of the file is out of range.');
+    const expected = index < last ? BOOK_PART : b64Len(u.size) - BOOK_PART * last;
+    if (typeof data !== 'string' || data.length !== expected || !B64.test(data)) throw new PortalError(400, 'Part of the file did not arrive whole. Please try again.');
+    u.parts[index] = data;
+    return { received: u.parts.filter((p) => p !== undefined).length, of: u.parts.length };
+  }
+
+  /**
+   * Every part has arrived: split the PDF in the background. The pages are converted, each student's
+   * first page is found by the name or register number written on it, matched to the class list,
+   * and saved as that student's script. Poll classPdfStatus.
+   */
+  finishClassPdf(actor: User, uploadId: string) {
+    const u = this.classUploadFor(actor, uploadId);
+    if (u.parts.some((p) => p === undefined)) throw new PortalError(409, 'Some of the file has not arrived yet.');
+    const base64 = u.parts.join('');
+    this.classUploads.delete(uploadId);
+    if (!base64.startsWith('JVBERi')) throw new PortalError(400, 'This file is not a PDF. Scan the scripts into a PDF and upload it again.');
+    return this.uploadClassPdf(actor, { examId: u.examId, file: `data:application/pdf;base64,${base64}` });
+  }
+
+  private classPdfExam(actor: User, examId: string) {
     this.role(actor, 'teacher');
-    const exam = this.examFor(actor, input.examId);
+    const exam = this.examFor(actor, examId);
     this.module(this.school(actor), 'aiGrading');
     if (!this.opts.splitter || !this.opts.preparePdf) throw new PortalError(409, 'Whole-class PDFs need the live server. In the demo, scan each student separately.');
-    if (typeof input.file !== 'string' || !input.file.startsWith('data:')) throw new PortalError(400, 'Choose the PDF of the class’s answer scripts.');
     if (exam.status === 'published') throw new PortalError(409, 'Marks for this test are already published.');
+    return exam;
+  }
+
+  /** Start splitting a class PDF (a data URL) in the background. Used by finishClassPdf and tests. */
+  uploadClassPdf(actor: User, input: { examId: string; file: string }) {
+    const exam = this.classPdfExam(actor, input.examId);
+    if (typeof input.file !== 'string' || !input.file.startsWith('data:')) throw new PortalError(400, 'Choose the PDF of the class’s answer scripts.');
     const running = [...this.pdfJobs.values()].find((j) => j.examId === exam.id && (j.status === 'reading' || j.status === 'finding'));
     if (running) throw new PortalError(409, 'A class PDF for this test is still being split. Wait for it to finish.');
     const job: ClassPdfJob = { id: uid('pdf'), examId: exam.id, actorId: actor.id, status: 'reading', done: 0, total: 0, startedAt: this.now().toISOString() };

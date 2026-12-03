@@ -16,6 +16,21 @@ async function login(app: ReturnType<typeof setup>['app'], phone: string) {
 }
 
 describe('API', () => {
+  it('uploads a class book PDF in parts and lets the class read it', async () => {
+    const { app } = setup();
+    const teacher = await login(app, '9840022222');
+    const student = await login(app, '9840055555');
+    const rpc = (token: string, method: string, ...args: unknown[]) => request(app).post(`/api/rpc/${method}`).set('authorization', `Bearer ${token}`).send({ args });
+    const bytes = Buffer.from('%PDF-1.4\nA small sample book\n%%EOF');
+    const start = await rpc(teacher, 'startBookUpload', { classIds: ['cls_s1_10a'], subject: 'Maths', title: 'Mathematics Volume 1', fileName: 'maths.pdf', size: bytes.length }).expect(200);
+    await rpc(teacher, 'sendBookPart', start.body.result.uploadId, 0, bytes.toString('base64')).expect(200);
+    const book = (await rpc(teacher, 'finishBookUpload', start.body.result.uploadId).expect(200)).body.result;
+    const list = await rpc(student, 'listBooks').expect(200);
+    expect(list.body.result.map((b: { title: string }) => b.title)).toEqual(['Mathematics Volume 1']);
+    const part = await rpc(student, 'readBookPart', book.id, 0).expect(200);
+    expect(Buffer.from(part.body.result.data, 'base64').equals(bytes)).toBe(true);
+    await rpc(student, 'removeBook', book.id).expect(403);
+  });
   it('signs in with phone and code', async () => {
     const { app } = setup();
     const token = await login(app, '98400 11111');
