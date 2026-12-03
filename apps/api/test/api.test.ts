@@ -95,7 +95,8 @@ describe('API', () => {
     const token = await login(app, '9840022222');
     await request(app).post('/api/rpc/gradeScripts').set('authorization', `Bearer ${token}`).send({ args: ['exm_s1_10a_maths_revision1'] }).expect(200);
     await new Promise((r) => setTimeout(r, 50));
-    expect(portal.db.scripts.every((s) => s.status === 'graded')).toBe(true);
+    // Every script is corrected: confident ones are accepted by the AI, the rest wait for the teacher.
+    expect(portal.db.scripts.every((s) => s.status === 'graded' || (s.status === 'approved' && s.autoAccepted))).toBe(true);
   });
 });
 

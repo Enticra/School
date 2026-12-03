@@ -23,6 +23,12 @@ export interface SchoolSettings {
   passMark: number; // percent
   markingPolicy: 'board' | 'school';
   aiConfidenceThreshold: number; // below this, an answer is flagged for teacher review
+  /**
+   * When on (the default), a script whose every answer the AI marked with confidence, on a test with an
+   * answer key for every question and no hard-to-read pages, is accepted without teacher review.
+   * Off means every script waits for the teacher to approve it.
+   */
+  aiAutoAccept?: boolean;
 }
 
 export interface SchoolBranding {
@@ -172,7 +178,8 @@ export interface MarkSheet {
   studentId: string;
   perQuestion: Record<string, number>;
   total: number;
-  source: 'manual' | 'ai_reviewed';
+  /** manual: typed in; ai_reviewed: AI marks the teacher approved; ai_auto: AI marks accepted without review. */
+  source: 'manual' | 'ai_reviewed' | 'ai_auto';
   updatedAt: string;
 }
 
@@ -189,9 +196,18 @@ export interface ResponseGrade {
   steps: StepResult[];
   teacherMarks?: number;
   needsReview: boolean;
+  /** Why the answer is flagged, in plain words, when it is not just low confidence. */
+  flag?: string;
+  /** How many other students wrote the same answer and got the same marks. */
+  sameAs?: number;
 }
 
-export interface ScriptPage { dataUrl?: string; transcript?: Record<string, string> }
+export interface ScriptPage {
+  dataUrl?: string;
+  transcript?: Record<string, string>;
+  /** Text printed on a PDF page, used only to find the student's name while splitting a class PDF. Never stored. */
+  text?: string;
+}
 
 /** A page the AI could not read well (blurred, cut off, too dark), so the teacher can ask for a re-take. */
 export interface PageIssue { page: number; issue: string }
@@ -213,6 +229,8 @@ export interface AnswerScript {
   gradedAt?: string;
   approvedBy?: string;
   approvedAt?: string;
+  /** Accepted by the AI without teacher review (every answer confident, answer key given). */
+  autoAccepted?: boolean;
 }
 
 export type MessageStatus = 'sent' | 'delivered' | 'read' | 'scheduled' | 'skipped_no_consent' | 'failed';

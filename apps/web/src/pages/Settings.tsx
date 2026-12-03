@@ -99,6 +99,8 @@ export function Settings() {
           <div className="row between"><span>AI marking policy</span><Seg label="Marking policy" value={s.markingPolicy} onChange={(v) => setS({ markingPolicy: v })} options={[{ value: 'board', label: 'Board-strict' }, { value: 'school', label: 'School mode' }]} /></div>
           <p className="hint">{s.markingPolicy === 'board' ? 'Marks exactly like a board examiner: every step and unit counts.' : 'Forgives a missing unit or formula line when the final answer is right.'}</p>
           <div className="row between"><span>Flag AI marks for review below</span><div className="row"><input aria-label="Review threshold" type="range" min={50} max={95} step={5} value={Math.round(s.aiConfidenceThreshold * 100)} onChange={(e) => setS({ aiConfidenceThreshold: Number(e.target.value) / 100 })} /><span className="num" style={{ width: 40 }}>{Math.round(s.aiConfidenceThreshold * 100)}%</span></div></div>
+          <div className="row between"><span>When every answer is above that</span><Seg label="Confident AI marks" value={s.aiAutoAccept === false ? 'review' : 'accept'} onChange={(v) => setS({ aiAutoAccept: v === 'accept' })} options={[{ value: 'accept', label: 'Accept by itself' }, { value: 'review', label: 'Teacher approves' }]} /></div>
+          <p className="hint">{s.aiAutoAccept === false ? 'Teachers approve every script, even when the AI is sure of every answer.' : 'A script is accepted without review when the AI is sure of every answer, the test has an answer key for every question and every page was readable. Teachers check only the flagged answers.'}</p>
         </section>
 
         <section className="card stack" style={{ gap: 14 }}>

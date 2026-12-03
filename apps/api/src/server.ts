@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { mockGrader, type OutboundMessage } from '@enticra/core';
 import { createApp } from './app';
 import { createClaudeGrader } from './claudeGrader';
+import { createClaudeSplitter } from './claudeSplitter';
 import { createClaudePaperReader } from './paperReader';
 import { openStoreFromEnv } from './store';
 import { whatsAppConfigFromEnv } from './whatsapp';
@@ -21,6 +22,8 @@ mkdirSync(dataDir, { recursive: true });
 // Sample data is loaded only into an empty database; every change is saved automatically.
 const store = await openStoreFromEnv(process.env, dataDir);
 const grader = process.env.ANTHROPIC_API_KEY ? createClaudeGrader({ model: process.env.GRADER_MODEL }) : mockGrader;
+// Without a key, a class PDF can still be split when each script has a typed cover sheet.
+const splitter = process.env.ANTHROPIC_API_KEY ? createClaudeSplitter({ model: process.env.GRADER_MODEL }) : undefined;
 // Without a key, past papers get sample questions so the screens still work.
 const paperReader = process.env.ANTHROPIC_API_KEY ? createClaudePaperReader({ model: process.env.GRADER_MODEL }) : undefined;
 
@@ -31,7 +34,7 @@ const outbox = join(dataDir, 'outbox.log');
 const sendWhatsApp = (m: OutboundMessage) => appendFileSync(outbox, `${m.createdAt}\t${m.to}\t${m.template}\t${m.body}\n`);
 const sendOtp = (phone: string, code: string) => console.log(`[otp] ${phone}: ${devMode ? code : '******'}`);
 
-const created = createApp({ db: store.db, save: store.save, files: store.files, devMode, database: store.kind.startsWith('postgres') ? 'postgres' : 'built-in', grader, paperReader, webDist: join(here, '..', '..', 'web', 'dist'), sendWhatsApp, sendOtp,
+const created = createApp({ db: store.db, save: store.save, files: store.files, devMode, database: store.kind.startsWith('postgres') ? 'postgres' : 'built-in', grader, paperReader, splitter, webDist: join(here, '..', '..', 'web', 'dist'), sendWhatsApp, sendOtp,
   whatsApp: whatsAppConfig ? { config: whatsAppConfig, routesFile: join(dataDir, 'whatsapp-routes.json') } : undefined });
 const { portal } = created;
 

@@ -15,7 +15,7 @@ export const RPC_METHODS = ['listHalls', 'addHall', 'updateHall', 'removeHall', 
   'getAttendance', 'markAttendance', 'listHomework', 'createHomework', 'submitHomework', 'withdrawHomework', 'listSubmissions', 'reviewSubmission',
   'addStudent', 'addTeacher', 'teacherOverview', 'classResults', 'timetable',
   'listExams', 'createExam', 'updateExam', 'deleteExam', 'getExam', 'saveMarks', 'publishExam',
-  'uploadScript', 'gradeScripts', 'reviewScript', 'gradingAgreement',
+  'uploadScript', 'gradeScripts', 'reviewScript', 'gradingAgreement', 'startClassPdf', 'sendClassPdfPart', 'finishClassPdf', 'classPdfStatus', 'setAnswerKeys',
   'dashboard', 'examNames', 'reportCard', 'sendReportCards', 'listMessages', 'listAudit', 'listStaff',
 ] as const;
 

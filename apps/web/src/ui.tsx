@@ -279,7 +279,7 @@ export interface PagePick { dataUrl: string; preview: string; label: string; kin
 
 const MAX_RAW_BYTES = 25 * 1024 * 1024;
 
-function readRaw(file: File): Promise<string> {
+export function readRaw(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onerror = () => reject(new Error('Could not read that file.'));

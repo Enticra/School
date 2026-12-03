@@ -2,7 +2,7 @@ import type {
   Activity, AnswerScript, AttendanceMark, AttendanceRecord, Book, ClassRoom, Db, Exam, ExamHall, ExamPaper, ExamPlan, ExamSeat, ExamTiming, Homework, HomeworkSubmission, MarkSheet, NotifyKey, OnlineAttempt, OnlineTest,
   LeaveKind, OutboundMessage, PastPaper, PastQuestion, Question, ResponseGrade, Role, School, SchoolBranding, SchoolSettings, ScriptPage, StaffLeave, StaffMark, Student, User,
 } from './types';
-import { examMax, mockGrader, scriptTotal, type Grader } from './grading';
+import { autoAcceptable, examMax, missingAnswerKeys, mockGrader, reconcileSimilar, scriptTotal, splitScripts, type Grader, type RosterEntry, type ScriptSplitter, type SplitGroup } from './grading';
 import { render } from './templates';
 import { allocateSeats, groupSittings } from './seating';
 import { pickQuestions } from './questions';
@@ -23,8 +23,32 @@ export interface PortalOptions {
   onChange?: (db: Db) => void;
   /** Called for each new outbound WhatsApp message (the server's provider adapter). */
   onMessage?: (msg: OutboundMessage) => void | Promise<void>;
+  /** Finds where each student's script starts in a whole-class PDF. */
+  splitter?: ScriptSplitter;
+  /** Turns an uploaded class PDF into clean page images (the server converts PDFs; the demo cannot). */
+  preparePdf?: (dataUrl: string) => Promise<ScriptPage[]>;
   /** Where uploaded book PDFs are kept. The server uses a database table; the default keeps them in memory. */
   files?: FileStore;
+}
+
+/** A whole-class PDF being split into scripts in the background. Kept in memory only. */
+export interface ClassPdfJob {
+  id: string;
+  examId: string;
+  actorId: string;
+  status: 'reading' | 'finding' | 'done' | 'failed';
+  done: number;
+  total: number;
+  startedAt: string;
+  error?: string;
+  result?: {
+    pages: number;
+    uploaded: { studentId: string; name: string; rollNo: number; pages: number[] }[];
+    /** Scripts that could not be matched to a student, with their page images, for the teacher to assign. */
+    unmatched: (Omit<SplitGroup, 'student'> & { images: string[] })[];
+    /** Students whose script was already approved, so the new pages were not used. */
+    skipped: { studentId: string; name: string; reason: string }[];
+  };
 }
 
 /** Stores files (book PDFs) as base64 outside the main data, so lists stay small. */
@@ -43,6 +67,8 @@ export function memoryFileStore(): FileStore {
 
 /** Book PDFs travel in parts of this many base64 characters (about 2.2 MB), well under proxy body limits. */
 export const BOOK_PART = 3_000_000;
+/** Largest whole-class answer-script PDF. */
+export const CLASS_PDF_MAX_BYTES = 55 * 1024 * 1024;
 /** Largest single book PDF. */
 export const BOOK_MAX_BYTES = 40 * 1024 * 1024;
 /** All book PDFs of one school together. */
@@ -67,6 +93,8 @@ export class Portal {
   /** Past papers being read right now, by id (tests wait on these). */
   readonly pastReads = new Map<string, Promise<void>>();
   private now: () => Date;
+  private pdfJobs = new Map<string, ClassPdfJob>();
+  private classUploads = new Map<string, { actorId: string; examId: string; size: number; parts: (string | undefined)[]; startedAt: number }>();
   constructor(public db: Db, private opts: PortalOptions = {}) {
     this.grader = opts.grader ?? mockGrader;
     this.now = opts.now ?? (() => new Date());
@@ -1062,7 +1090,7 @@ export class Portal {
       return {
         ...e, classLabel: classLabel(this.db.classes.find((c) => c.id === e.classId)!), max,
         marked: sheets.length, average: sheets.length ? pct(sheets.reduce((t, m) => t + m.total, 0), sheets.length * max) : null,
-        scripts: { total: scripts.length, toReview: scripts.filter((s) => s.status === 'graded').length, approved: scripts.filter((s) => s.status === 'approved').length, waiting: scripts.filter((s) => s.status === 'uploaded' || s.status === 'failed').length },
+        scripts: { total: scripts.length, toReview: scripts.filter((s) => s.status === 'graded').length, approved: scripts.filter((s) => s.status === 'approved').length, autoAccepted: scripts.filter((s) => s.autoAccepted).length, waiting: scripts.filter((s) => s.status === 'uploaded' || s.status === 'failed').length },
       };
     });
   }
@@ -1114,6 +1142,25 @@ export class Portal {
     return exam;
   }
 
+  /**
+   * Add or change the answer key of each question until marks are published. Unlike the questions,
+   * keys stay open after scripts are in: they only guide the AI's next correction run.
+   */
+  setAnswerKeys(actor: User, examId: string, keys: Record<string, string>) {
+    this.role(actor, 'teacher');
+    const exam = this.examFor(actor, examId);
+    if (exam.status === 'published') throw new PortalError(409, 'This test is already published to parents, so its details are locked.');
+    let n = 0;
+    for (const q of exam.questions) {
+      const v = keys?.[q.no];
+      if (typeof v !== 'string') continue;
+      if (v.length > 4000) throw new PortalError(400, `The answer key for Q${q.no} is too long. Keep it under 4,000 characters.`);
+      if (v.trim() !== q.answerKey) { q.answerKey = v.trim(); n++; }
+    }
+    if (n) { this.audit(actor, exam.schoolId, 'exam.answer_keys', `${exam.subject}: ${exam.name}, ${n} answer keys changed`); this.changed(); }
+    return { exam, missingKeys: missingAnswerKeys(exam) };
+  }
+
   /** Delete a test that has no marks or scripts yet (for example one created by mistake). */
   deleteExam(actor: User, examId: string) {
     this.role(actor, 'teacher');
@@ -1142,7 +1189,7 @@ export class Portal {
       chapters[q.chapter].max += q.maxMarks;
     }
     return {
-      exam, classLabel: classLabel(c), max, students: students.map((s) => ({ id: s.id, name: s.name, rollNo: s.rollNo })), marks, scripts,
+      exam, classLabel: classLabel(c), max, missingKeys: missingAnswerKeys(exam), autoAccept: this.db.schools.find((x) => x.id === exam.schoolId)?.settings.aiAutoAccept !== false, students: students.map((s) => ({ id: s.id, name: s.name, rollNo: s.rollNo })), marks, scripts,
       chapters: Object.entries(chapters).map(([chapter, v]) => ({ chapter, pct: pct(v.got, v.max) })),
     };
   }
@@ -1239,9 +1286,135 @@ export class Portal {
       onProgress?.(done, queue.length);
       this.changed();
     }
-    this.audit(actor, school.id, 'ai.graded', `${exam.subject} ${exam.name}: ${done} scripts by ${this.grader.name} grader`);
+    const all = this.db.scripts.filter((s) => s.examId === exam.id);
+    reconcileSimilar(exam, all, school.settings.aiConfidenceThreshold);
+    const accepted = this.autoAccept(exam, school, all);
+    this.audit(actor, school.id, 'ai.graded', `${exam.subject} ${exam.name}: ${done} scripts by ${this.grader.name} grader${accepted ? `, ${accepted} accepted without review` : ''}`);
     this.changed();
     return this.getExam(actor, examId);
+  }
+
+  /**
+   * Accept graded scripts the AI is sure of: every answer confident, an answer key for every question,
+   * no hard-to-read pages, and the school has not switched this off. Writes their marks.
+   */
+  private autoAccept(exam: Exam, school: School, scripts: AnswerScript[]): number {
+    let n = 0;
+    for (const script of scripts) {
+      if (!autoAcceptable(exam, script, school.settings)) continue;
+      script.status = 'approved';
+      script.autoAccepted = true;
+      script.approvedBy = undefined;
+      script.approvedAt = this.now().toISOString();
+      const st = this.db.students.find((x) => x.id === script.studentId);
+      if (st) this.writeSheet(exam, st, Object.fromEntries(script.responses.map((r) => [r.no, r.aiMarks])), 'ai_auto');
+      n++;
+    }
+    if (n) this.changed();
+    return n;
+  }
+
+  /**
+   * Start uploading one PDF holding a whole class's answer scripts. The browser sends it in parts
+   * (so it passes the web proxy's size limit) and then calls finishClassPdf.
+   */
+  startClassPdf(actor: User, input: { examId: string; size: number }) {
+    const exam = this.classPdfExam(actor, input.examId);
+    const size = Number(input.size);
+    if (!Number.isInteger(size) || size < 5) throw new PortalError(400, 'This file is empty.');
+    if (size > CLASS_PDF_MAX_BYTES) throw new PortalError(400, `This PDF is ${Math.round(size / 1048576)} MB. Upload up to ${CLASS_PDF_MAX_BYTES / 1048576} MB, or split the class into two PDFs.`);
+    const cutoff = Date.now() - 60 * 60_000;
+    for (const [id, u] of this.classUploads) if (u.startedAt < cutoff) this.classUploads.delete(id);
+    const id = uid('cpu');
+    const parts = Math.ceil(b64Len(size) / BOOK_PART);
+    this.classUploads.set(id, { actorId: actor.id, examId: exam.id, size, parts: new Array(parts).fill(undefined), startedAt: Date.now() });
+    return { uploadId: id, partSize: BOOK_PART, parts };
+  }
+
+  private classUploadFor(actor: User, uploadId: string) {
+    const u = this.classUploads.get(uploadId);
+    if (!u || u.actorId !== actor.id) throw new PortalError(404, 'This upload has expired. Please upload the PDF again.');
+    return u;
+  }
+
+  /** One part of the class PDF, as base64. Every part but the last is exactly BOOK_PART characters. */
+  sendClassPdfPart(actor: User, uploadId: string, index: number, data: string) {
+    const u = this.classUploadFor(actor, uploadId);
+    const last = u.parts.length - 1;
+    if (!Number.isInteger(index) || index < 0 || index > last) throw new PortalError(400, 'That part of the file is out of range.');
+    const expected = index < last ? BOOK_PART : b64Len(u.size) - BOOK_PART * last;
+    if (typeof data !== 'string' || data.length !== expected || !B64.test(data)) throw new PortalError(400, 'Part of the file did not arrive whole. Please try again.');
+    u.parts[index] = data;
+    return { received: u.parts.filter((p) => p !== undefined).length, of: u.parts.length };
+  }
+
+  /**
+   * Every part has arrived: split the PDF in the background. The pages are converted, each student's
+   * first page is found by the name or register number written on it, matched to the class list,
+   * and saved as that student's script. Poll classPdfStatus.
+   */
+  finishClassPdf(actor: User, uploadId: string) {
+    const u = this.classUploadFor(actor, uploadId);
+    if (u.parts.some((p) => p === undefined)) throw new PortalError(409, 'Some of the file has not arrived yet.');
+    const base64 = u.parts.join('');
+    this.classUploads.delete(uploadId);
+    if (!base64.startsWith('JVBERi')) throw new PortalError(400, 'This file is not a PDF. Scan the scripts into a PDF and upload it again.');
+    return this.uploadClassPdf(actor, { examId: u.examId, file: `data:application/pdf;base64,${base64}` });
+  }
+
+  private classPdfExam(actor: User, examId: string) {
+    this.role(actor, 'teacher');
+    const exam = this.examFor(actor, examId);
+    this.module(this.school(actor), 'aiGrading');
+    if (!this.opts.splitter || !this.opts.preparePdf) throw new PortalError(409, 'Whole-class PDFs need the live server. In the demo, scan each student separately.');
+    if (exam.status === 'published') throw new PortalError(409, 'Marks for this test are already published.');
+    return exam;
+  }
+
+  /** Start splitting a class PDF (a data URL) in the background. Used by finishClassPdf and tests. */
+  uploadClassPdf(actor: User, input: { examId: string; file: string }) {
+    const exam = this.classPdfExam(actor, input.examId);
+    if (typeof input.file !== 'string' || !input.file.startsWith('data:')) throw new PortalError(400, 'Choose the PDF of the class’s answer scripts.');
+    const running = [...this.pdfJobs.values()].find((j) => j.examId === exam.id && (j.status === 'reading' || j.status === 'finding'));
+    if (running) throw new PortalError(409, 'A class PDF for this test is still being split. Wait for it to finish.');
+    const job: ClassPdfJob = { id: uid('pdf'), examId: exam.id, actorId: actor.id, status: 'reading', done: 0, total: 0, startedAt: this.now().toISOString() };
+    for (const [id, j] of this.pdfJobs) if (this.now().getTime() - new Date(j.startedAt).getTime() > 3 * 3600_000) this.pdfJobs.delete(id);
+    this.pdfJobs.set(job.id, job);
+    void this.runClassPdf(actor, exam, job, input.file).catch((e) => { job.status = 'failed'; job.error = e instanceof Error ? e.message : 'The PDF could not be split.'; });
+    return { jobId: job.id };
+  }
+
+  /** Progress and result of a whole-class PDF upload started by this teacher. */
+  classPdfStatus(actor: User, jobId: string): ClassPdfJob {
+    const job = this.pdfJobs.get(jobId);
+    if (!job || job.actorId !== actor.id) throw new PortalError(404, 'That upload has finished or expired. Upload the PDF again.');
+    return job;
+  }
+
+  private async runClassPdf(actor: User, exam: Exam, job: ClassPdfJob, file: string) {
+    const pages = await this.opts.preparePdf!(file);
+    if (!pages.length) throw new PortalError(400, 'That PDF has no pages.');
+    job.status = 'finding';
+    job.total = pages.length;
+    const roster: RosterEntry[] = this.db.students.filter((s) => s.classId === exam.classId).sort((a, b) => a.rollNo - b.rollNo).map((s) => ({ id: s.id, name: s.name, rollNo: s.rollNo, emis: s.emis }));
+    const headers = await this.opts.splitter!.detect(pages, roster, (done) => { job.done = done; });
+    const groups = splitScripts(headers, roster);
+    const clean = (n: number): ScriptPage => ({ dataUrl: pages[n - 1].dataUrl });
+    const result: NonNullable<ClassPdfJob['result']> = { pages: pages.length, uploaded: [], unmatched: [], skipped: [] };
+    const unmatched = (g: SplitGroup, problem?: string) => result.unmatched.push({ pages: g.pages, name: g.name, regNo: g.regNo, problem: problem ?? g.problem, images: g.pages.map((n) => pages[n - 1].dataUrl ?? '') });
+    for (const g of groups) {
+      if (!g.student) { unmatched(g); continue; }
+      if (g.pages.length > 12) { unmatched(g, `${g.pages.length} pages were found for ${g.student.name}, more than the 12 a script can have. Check where this script ends.`); continue; }
+      const existing = this.db.scripts.find((x) => x.examId === exam.id && x.studentId === g.student!.id);
+      if (existing?.status === 'approved') { result.skipped.push({ studentId: g.student.id, name: g.student.name, reason: 'Marks already approved, so the new pages were not used.' }); continue; }
+      this.uploadScript(actor, { examId: exam.id, studentId: g.student.id, pages: g.pages.map(clean) });
+      result.uploaded.push({ studentId: g.student.id, name: g.student.name, rollNo: g.student.rollNo, pages: g.pages });
+    }
+    this.audit(actor, exam.schoolId, 'ai.class_pdf', `${exam.subject} ${exam.name}: ${pages.length} pages split into ${result.uploaded.length} scripts by ${this.opts.splitter!.name}, ${result.unmatched.length} to assign`);
+    this.changed();
+    job.result = result;
+    job.done = job.total;
+    job.status = 'done';
   }
 
   /** Teacher review: optional overrides per question, then approve. Writes the marks. */
@@ -1260,6 +1433,7 @@ export class Portal {
     }
     if (input.approve) {
       script.status = 'approved';
+      script.autoAccepted = undefined;
       script.approvedBy = actor.id;
       script.approvedAt = this.now().toISOString();
       const per = Object.fromEntries(script.responses.map((r) => [r.no, r.teacherMarks ?? r.aiMarks]));

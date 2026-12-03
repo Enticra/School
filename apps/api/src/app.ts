@@ -1,8 +1,8 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Portal, PortalError, RPC_METHODS, type Db, type FileStore, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type User } from '@enticra/core';
-import { PageError, preparePages } from './pages';
+import { Portal, PortalError, RPC_METHODS, textSplitter, type Db, type FileStore, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type ScriptSplitter, type User } from '@enticra/core';
+import { PageError, prepareClassPdf, preparePages } from './pages';
 import { preparePaperFiles } from './paperReader';
 import { OtpAuth } from './auth';
 import { WhatsAppLive, type WhatsAppConfig } from './whatsapp';
@@ -14,6 +14,8 @@ export interface AppOptions {
   /** Which database is in use, for /api/health: 'postgres' (DATABASE_URL, e.g. Neon) or 'built-in'. */
   database?: string;
   grader?: Grader;
+  /** Finds each student's first page in a whole-class PDF. Defaults to reading printed text only. */
+  splitter?: ScriptSplitter;
   /** Reads uploaded past question papers (Claude when ANTHROPIC_API_KEY is set). */
   paperReader?: PaperReader;
   /** Where uploaded book PDFs are kept (the database in production; memory when left out). */
@@ -30,7 +32,7 @@ type AuthedRequest = Request & { user?: User; token?: string };
 export function createApp(opts: AppOptions) {
   let live: WhatsAppLive | null = null;
   const onMessage = async (m: OutboundMessage) => { await opts.sendWhatsApp?.(m); await live?.handle(m); };
-  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, onChange: opts.save, onMessage, files: opts.files });
+  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, splitter: opts.splitter ?? textSplitter, preparePdf: prepareClassPdf, onChange: opts.save, onMessage, files: opts.files });
   if (opts.whatsApp) live = new WhatsAppLive(opts.whatsApp.config, portal, opts.whatsApp.routesFile, opts.whatsApp.fetchFn);
   const auth = new OtpAuth(opts.devMode, opts.sendOtp ?? (() => {}));
   const app = express();

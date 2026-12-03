@@ -22,6 +22,11 @@ export const MAX_SIDE = 2000;
 /** Largest single upload we accept before processing (decoded bytes). */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
+/** A whole class's scripts in one PDF: about 40 students of up to 7 pages. */
+export const MAX_CLASS_PAGES = 300;
+/** Largest whole-class PDF we accept (decoded bytes). */
+export const MAX_CLASS_PDF_BYTES = 55 * 1024 * 1024;
+
 export class PageError extends Error {}
 
 type Kind = 'pdf' | 'heic' | 'image';
@@ -36,12 +41,12 @@ export function sniff(buf: Buffer): Kind {
   return 'image';
 }
 
-function decodeDataUrl(dataUrl: string): Buffer {
+function decodeDataUrl(dataUrl: string, max = MAX_UPLOAD_BYTES): Buffer {
   const m = /^data:[^;,]*(?:;[^;,]*)*;base64,(.*)$/s.exec(dataUrl);
   if (!m) throw new PageError('One of the pages could not be read. Please add it again.');
   const buf = Buffer.from(m[1], 'base64');
   if (!buf.length) throw new PageError('One of the pages is empty. Please add it again.');
-  if (buf.length > MAX_UPLOAD_BYTES) throw new PageError('One of the files is larger than 25 MB. Please take the photo again at a lower size.');
+  if (buf.length > max) throw new PageError(`One of the files is larger than ${Math.round(max / 1024 / 1024)} MB. Please take the photo again at a lower size.`);
   return buf;
 }
 
@@ -105,6 +110,16 @@ function standardFonts(): string | undefined {
 
 /** Render each PDF page to a PNG at about MAX_SIDE on its long edge. */
 async function pdfToImages(buf: Buffer, limit: number): Promise<Buffer[]> {
+  const out: Buffer[] = [];
+  await renderPdf(buf, limit, false, `A script can have at most ${MAX_PAGES} pages.`, async (png) => { out.push(png); });
+  return out;
+}
+
+/**
+ * Render each PDF page, optionally with the text printed on it (typed cover sheets). Pages are handed
+ * to `each` one at a time, so a 300-page class PDF never holds every full-size page in memory.
+ */
+async function renderPdf(buf: Buffer, limit: number, withText: boolean, tooMany: string, each: (png: Buffer, text: string) => Promise<void>): Promise<void> {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const { createCanvas } = await import('@napi-rs/canvas');
   const task = getDocument({ data: new Uint8Array(buf), standardFontDataUrl: standardFonts(), verbosity: 0 });
@@ -116,8 +131,7 @@ async function pdfToImages(buf: Buffer, limit: number): Promise<Buffer[]> {
     throw new PageError('That PDF could not be opened. If it has a password, remove it and upload again.');
   }
   try {
-    if (doc.numPages > limit) throw new PageError(`That PDF has ${doc.numPages} pages. A script can have at most ${MAX_PAGES} pages.`);
-    const out: Buffer[] = [];
+    if (doc.numPages > limit) throw new PageError(`That PDF has ${doc.numPages} pages. ${tooMany}`);
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const unit = page.getViewport({ scale: 1 });
@@ -128,10 +142,14 @@ async function pdfToImages(buf: Buffer, limit: number): Promise<Buffer[]> {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvas: canvas as unknown as HTMLCanvasElement, canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport: vp }).promise;
-      out.push(canvas.toBuffer('image/png'));
+      let text = '';
+      if (withText) {
+        const content = await page.getTextContent();
+        text = content.items.map((it) => ('str' in it ? it.str : '')).join(' ').replace(/\s+/g, ' ').trim();
+      }
       page.cleanup();
+      await each(canvas.toBuffer('image/png'), text);
     }
-    return out;
   } finally {
     await task.destroy();
   }
@@ -160,4 +178,18 @@ export async function preparePages(input: ScriptPage[]): Promise<PreparedPages> 
     }
   }
   return { pages, enhanced };
+}
+
+/**
+ * Convert a whole-class PDF into clean page images, keeping any printed text on each page so a
+ * typed cover sheet can be read without the AI. Pages are not split into students here.
+ */
+export async function prepareClassPdf(dataUrl: string): Promise<ScriptPage[]> {
+  const buf = decodeDataUrl(dataUrl, MAX_CLASS_PDF_BYTES);
+  if (sniff(buf) !== 'pdf') throw new PageError('Choose a PDF file. For photos, scan each student separately.');
+  const pages: ScriptPage[] = [];
+  await renderPdf(buf, MAX_CLASS_PAGES, true, `A class PDF can have at most ${MAX_CLASS_PAGES} pages. Split it into two PDFs and upload each.`, async (png, text) => {
+    pages.push({ dataUrl: (await cleanImage(png)).dataUrl, ...(text ? { text } : {}) });
+  });
+  return pages;
 }

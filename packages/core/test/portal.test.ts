@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { Portal, PortalError, createSeed, mockGrader, REVISION_PAPER, scoreSteps, normalize, inWindow, type Db, type User } from '../src';
+import { Portal, PortalError, createSeed, mockGrader, REVISION_PAPER, scoreSteps, normalize, inWindow, reconcileSimilar, splitScripts, matchStudent, headerFromText, nameSimilarity, type AnswerScript, type Db, type Grader, type ScriptPage, type User } from '../src';
 
 // A fixed Monday morning so attendance messages are not held for quiet hours.
 const NOW = new Date(2026, 9, 26, 9, 15);
@@ -118,9 +118,10 @@ describe('AI correction', () => {
     const noUnit = scoreSteps(q5, 'CSA = 2πrh = 440\nTSA = 2πr(h + r) = 748', 'school');
     expect(noUnit.reduce((t, s) => t + s.awarded, 0)).toBe(5);
   });
-  it('grades scripts, flags low confidence, and writes marks only after approval', async () => {
+  it('grades scripts, flags low confidence, and writes marks only after approval when the school turns auto-accept off', async () => {
     const teacher = u('u_s1_maths');
     const exam = 'exm_s1_10a_maths_revision1';
+    db.schools.find((s) => s.id === teacher.schoolId)!.settings.aiAutoAccept = false;
     const after = await portal.gradeScripts(teacher, exam);
     expect(after.scripts.every((s) => s.status === 'graded')).toBe(true);
     expect(after.marks).toHaveLength(0);
@@ -132,6 +133,51 @@ describe('AI correction', () => {
     expect(sheet.source).toBe('ai_reviewed');
     expect(sheet.perQuestion['6']).toBe(1);
     expect(portal.gradingAgreement(teacher, exam).scripts).toBe(1);
+  });
+  it('accepts confident scripts by itself and leaves only flagged ones for the teacher', async () => {
+    const teacher = u('u_s1_maths');
+    const exam = 'exm_s1_10a_maths_revision1';
+    const after = await portal.gradeScripts(teacher, exam);
+    const auto = after.scripts.filter((s) => s.autoAccepted);
+    const waiting = after.scripts.filter((s) => s.status === 'graded');
+    expect(auto.length).toBeGreaterThan(0);
+    expect(waiting.length).toBeGreaterThan(0);
+    for (const s of auto) expect(s.responses.every((r) => !r.needsReview)).toBe(true);
+    for (const s of waiting) expect(s.responses.some((r) => r.needsReview)).toBe(true);
+    // Accepted scripts write marks straight away, marked as AI-accepted.
+    expect(after.marks.filter((m) => m.source === 'ai_auto').map((m) => m.studentId).sort()).toEqual(auto.map((s) => s.studentId).sort());
+    // The teacher can still change a mark on an AI-accepted script; it then counts as teacher-approved.
+    const first = auto[0];
+    const r = portal.reviewScript(teacher, first.id, { overrides: { '1': 0 }, approve: true });
+    expect(r.script.autoAccepted).toBeUndefined();
+    expect(db.marks.find((m) => m.examId === exam && m.studentId === first.studentId)!.source).toBe('ai_reviewed');
+  });
+  it('never accepts by itself when a question has no answer key', async () => {
+    const teacher = u('u_s1_maths');
+    const exam = db.exams.find((e) => e.id === 'exm_s1_10a_maths_revision1')!;
+    const key = exam.questions[0].answerKey;
+    exam.questions[0].answerKey = '';
+    const after = await portal.gradeScripts(teacher, exam.id);
+    expect(after.missingKeys).toEqual([exam.questions[0].no]);
+    expect(after.scripts.some((s) => s.autoAccepted)).toBe(false);
+    expect(after.marks).toHaveLength(0);
+    // Keys can be added after scripts are in, until marks are published.
+    expect(portal.setAnswerKeys(teacher, exam.id, { [exam.questions[0].no]: key }).missingKeys).toEqual([]);
+  });
+  it('flags the same answer given different marks, and clears a low-confidence copy that matches a confident one', () => {
+    const exam = db.exams.find((e) => e.id === 'exm_s1_10a_maths_revision1')!;
+    const q = exam.questions[0];
+    const resp = (transcription: string, aiMarks: number, confidence: number, needsReview: boolean) => ({ no: q.no, transcription, aiMarks, maxMarks: q.maxMarks, confidence, reason: '', feedback: '', steps: [], needsReview });
+    const script = (id: string, r: ReturnType<typeof resp>) => ({ id, status: 'graded', responses: [r] }) as unknown as AnswerScript;
+    const a = script('a', resp('x = 2 , y = 3', 2, 0.95, false));
+    const b = script('b', resp('x=2, y=3', 2, 0.6, true));
+    const c = script('c', resp('p = 7 so q = 1', 2, 0.95, false));
+    const d = script('d', resp('p=7 so q=1', 1, 0.95, false));
+    reconcileSimilar(exam, [a, b, c, d], 0.8);
+    expect(b.responses[0].needsReview).toBe(false);
+    expect(b.responses[0].sameAs).toBe(1);
+    expect(c.responses[0].needsReview).toBe(true);
+    expect(d.responses[0].flag).toMatch(/different marks/);
   });
   it('records grader failures without losing the script', async () => {
     const failing = new Portal(db, { now: () => NOW, grader: { name: 'claude', grade: async () => { throw new Error('rate limited'); } } });
@@ -618,6 +664,68 @@ describe('online tests', () => {
     const r = at(20).createOnlineTest(u('u_s1_maths'), { name: 'Trig check (for those who missed it)', classIds: ['cls_s1_10a'], subject: 'Maths', minutes: 10, questions: 5, opensAt: opensIn(60), reopen: { testId: t.id, who: 'missed' } });
     expect(r.of).toBe(db.students.filter((s) => s.classId === 'cls_s1_10a').length - 1);
     expect(at(20).listOnlineTests(u('u_s1_student')).some((x) => x.id === r.id)).toBe(false);
+  });
+});
+
+describe('whole-class PDF', () => {
+  const roster = [
+    { id: 's1', name: 'Kavin R', rollNo: 1, emis: '3312004501' },
+    { id: 's2', name: 'Meena Lakshmi', rollNo: 2, emis: '3312004502' },
+    { id: 's3', name: 'Mohammed Imran', rollNo: 3, emis: '3312004503' },
+  ];
+  it('matches names with initials, order and small slips, and register numbers', () => {
+    expect(nameSimilarity('R. Kavin', 'Kavin R')).toBe(1);
+    expect(matchStudent({ name: 'Meena Laxmi' }, roster)?.id).toBe('s2');
+    expect(matchStudent({ regNo: '3312004503' }, roster)?.id).toBe('s3');
+    expect(matchStudent({ regNo: '2', name: 'Meena' }, roster)?.id).toBe('s2');
+    expect(matchStudent({ regNo: '2', name: 'Imran' }, roster)).toBeNull(); // number and name disagree
+    expect(matchStudent({ name: 'Arjun' }, roster)).toBeNull();
+  });
+  it('cuts the PDF at each first page, joins repeated names, and hands back what it cannot match', () => {
+    const groups = splitScripts([
+      { page: 1, first: false },
+      { page: 2, first: true, name: 'Kavin R' }, { page: 3, first: false }, { page: 4, first: true, name: 'Kavin' },
+      { page: 5, first: true, regNo: '3312004502' }, { page: 6, first: false },
+      { page: 7, first: true, name: 'Arjun S' },
+      { page: 8, first: true, name: 'Kavin R' },
+    ], roster);
+    expect(groups.map((g) => [g.student?.id ?? null, g.pages])).toEqual([[null, [1]], ['s1', [2, 3, 4]], ['s2', [5, 6]], [null, [7]], [null, [8]]]);
+    expect(groups[4].problem).toMatch(/already has pages/);
+  });
+  it('reads a typed cover sheet without the AI', () => {
+    expect(headerFromText(1, 'Govt Hr Sec School  Name: Meena Lakshmi Reg No: 3312004502 Class: 10 A')).toMatchObject({ first: true, name: 'Meena Lakshmi', regNo: '3312004502' });
+    expect(headerFromText(2, 'continued from page 1')).toMatchObject({ first: false });
+  });
+  it('splits a class PDF into scripts in the background and uploads each matched student', async () => {
+    const pages: ScriptPage[] = [
+      { dataUrl: 'data:image/jpeg;base64,AA==', text: 'Name: Lakshmi Reg No: 1' }, { dataUrl: 'data:image/jpeg;base64,AA==' },
+      { dataUrl: 'data:image/jpeg;base64,AA==', text: 'Name: Nobody Here' },
+    ];
+    const students = db.students.filter((s) => s.classId === 'cls_s1_10a').sort((a, b) => a.rollNo - b.rollNo);
+    pages[0].text = `Name: ${students[0].name} Roll No: ${students[0].rollNo}`;
+    const exam = portal.createExam(u('u_s1_maths'), { classId: 'cls_s1_10a', subject: 'Maths', name: 'UT4', type: 'Unit Test', date: '2026-10-26', questions: [{ no: '1', text: 'Q1', maxMarks: 2, chapter: 'Algebra', answerKey: 'x = 2', steps: [] }] });
+    const p = new Portal(db, { now: () => NOW, preparePdf: async () => pages, splitter: (await import('../src')).textSplitter });
+    const { jobId } = p.uploadClassPdf(u('u_s1_maths'), { examId: exam.id, file: 'data:application/pdf;base64,AA==' });
+    let job = p.classPdfStatus(u('u_s1_maths'), jobId);
+    for (let i = 0; i < 50 && job.status !== 'done' && job.status !== 'failed'; i++) { await new Promise((r) => setTimeout(r, 5)); job = p.classPdfStatus(u('u_s1_maths'), jobId); }
+    expect(job.status).toBe('done');
+    expect(job.result!.uploaded).toEqual([{ studentId: students[0].id, name: students[0].name, rollNo: students[0].rollNo, pages: [1, 2] }]);
+    expect(job.result!.unmatched).toHaveLength(1);
+    const saved = db.scripts.find((s) => s.examId === exam.id && s.studentId === students[0].id)!;
+    expect(saved.pages).toHaveLength(2);
+    expect(saved.pages.every((pg) => pg.text === undefined)).toBe(true); // printed text is not stored
+    expectError(() => p.classPdfStatus(u('u_s1_principal'), jobId), 404);
+    // The browser sends the PDF in parts; finishing starts the same background split.
+    const raw = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(3_000_000, 32)]);
+    const b64 = raw.toString('base64');
+    const up = p.startClassPdf(u('u_s1_maths'), { examId: exam.id, size: raw.length });
+    expect(up.parts).toBe(2);
+    expectError(() => p.finishClassPdf(u('u_s1_maths'), up.uploadId), 409);
+    for (let i = 0; i < up.parts; i++) p.sendClassPdfPart(u('u_s1_maths'), up.uploadId, i, b64.slice(i * up.partSize, (i + 1) * up.partSize));
+    expectError(() => p.finishClassPdf(u('u_s1_science'), up.uploadId), 404);
+    expect(p.finishClassPdf(u('u_s1_maths'), up.uploadId).jobId).toMatch(/^pdf/);
+    // The demo (no PDF converter) says so plainly.
+    expectError(() => portal.uploadClassPdf(u('u_s1_maths'), { examId: exam.id, file: 'data:application/pdf;base64,AA==' }), 409);
   });
 });
 
