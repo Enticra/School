@@ -1,8 +1,9 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Portal, PortalError, RPC_METHODS, type Db, type Grader, type OutboundMessage, type ScriptPage, type User } from '@enticra/core';
+import { Portal, PortalError, RPC_METHODS, type Db, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type User } from '@enticra/core';
 import { PageError, preparePages } from './pages';
+import { preparePaperFiles } from './paperReader';
 import { OtpAuth } from './auth';
 import { WhatsAppLive, type WhatsAppConfig } from './whatsapp';
 
@@ -13,6 +14,8 @@ export interface AppOptions {
   /** Which database is in use, for /api/health: 'postgres' (DATABASE_URL, e.g. Neon) or 'built-in'. */
   database?: string;
   grader?: Grader;
+  /** Reads uploaded past question papers (Claude when ANTHROPIC_API_KEY is set). */
+  paperReader?: PaperReader;
   webDist?: string;
   sendWhatsApp?: (msg: OutboundMessage) => void | Promise<void>;
   sendOtp?: (phone: string, code: string) => void;
@@ -25,7 +28,7 @@ type AuthedRequest = Request & { user?: User; token?: string };
 export function createApp(opts: AppOptions) {
   let live: WhatsAppLive | null = null;
   const onMessage = async (m: OutboundMessage) => { await opts.sendWhatsApp?.(m); await live?.handle(m); };
-  const portal = new Portal(opts.db, { grader: opts.grader, onChange: opts.save, onMessage });
+  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, onChange: opts.save, onMessage });
   if (opts.whatsApp) live = new WhatsAppLive(opts.whatsApp.config, portal, opts.whatsApp.routesFile, opts.whatsApp.fetchFn);
   const auth = new OtpAuth(opts.devMode, opts.sendOtp ?? (() => {}));
   const app = express();
@@ -97,6 +100,11 @@ export function createApp(opts: AppOptions) {
         portal.getExam(req.user!, String((args[0] as { examId?: unknown }).examId));
         const prepared = await preparePages((args[0] as { pages: ScriptPage[] }).pages);
         args[0] = { ...(args[0] as object), pages: prepared.pages };
+      }
+      if (method === 'uploadPastPaper' && args[0] && typeof args[0] === 'object') {
+        // Check access before the heavy work; keep PDFs as they are, clean photos.
+        portal.listPastPapers(req.user!, { grade: -1 });
+        args[0] = { ...(args[0] as object), pages: await preparePaperFiles((args[0] as { pages: ScriptPage[] }).pages) };
       }
       const fn = (portal as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
       const result = await fn.call(portal, req.user, ...args);

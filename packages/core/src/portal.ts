@@ -1,11 +1,12 @@
 import type {
   Activity, AnswerScript, AttendanceMark, AttendanceRecord, ClassRoom, Db, Exam, ExamHall, ExamPaper, ExamPlan, ExamSeat, ExamTiming, Homework, HomeworkSubmission, MarkSheet, NotifyKey, OnlineAttempt, OnlineTest,
-  LeaveKind, OutboundMessage, Question, ResponseGrade, Role, School, SchoolBranding, SchoolSettings, ScriptPage, StaffLeave, StaffMark, Student, User,
+  LeaveKind, OutboundMessage, PastPaper, PastQuestion, Question, ResponseGrade, Role, School, SchoolBranding, SchoolSettings, ScriptPage, StaffLeave, StaffMark, Student, User,
 } from './types';
 import { examMax, mockGrader, scriptTotal, type Grader } from './grading';
 import { render } from './templates';
 import { allocateSeats, groupSittings } from './seating';
 import { pickQuestions } from './questions';
+import { PAST_PAPER_GRADES, PAST_SESSIONS, boardOf, cleanPastQuestions, mockPaperReader, rankImportant, type PaperReader } from './pastPapers';
 import { defaultSettings } from './seed';
 import { addDays, classLabel, examTimingFor, clone, hhmm, inWindow, isoDate, localDates, pct, round1, uid, academicYear } from './util';
 
@@ -15,6 +16,8 @@ export class PortalError extends Error {
 
 export interface PortalOptions {
   grader?: Grader;
+  /** Reads uploaded past question papers. */
+  paperReader?: PaperReader;
   now?: () => Date;
   /** Called after every write so the host can persist the database. */
   onChange?: (db: Db) => void;
@@ -35,6 +38,9 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
  */
 export class Portal {
   grader: Grader;
+  paperReader: PaperReader;
+  /** Past papers being read right now, by id (tests wait on these). */
+  readonly pastReads = new Map<string, Promise<void>>();
   private now: () => Date;
   constructor(public db: Db, private opts: PortalOptions = {}) {
     this.grader = opts.grader ?? mockGrader;
@@ -50,6 +56,10 @@ export class Portal {
     this.db.staffLeave ??= [];
     this.db.onlineTests ??= [];
     this.db.onlineAttempts ??= [];
+    this.db.pastPapers ??= [];
+    this.paperReader = opts.paperReader ?? mockPaperReader;
+    // A paper still "reading" when the server started was cut off by a restart.
+    for (const p of this.db.pastPapers) if (p.status === 'reading') Object.assign(p, { status: 'failed', error: 'Reading stopped because the server restarted. Delete it and upload it again.' });
   }
 
   // ---------------------------------------------------------------- guards
@@ -756,6 +766,93 @@ export class Portal {
     this.db.onlineAttempts.push(attempt);
     this.changed();
     return { score, of: attempt.of, answers: clean, review: t.questions.map((q) => ({ answer: q.answer, why: q.why })) };
+  }
+
+  // ---------------------------------------------------------------- past board papers
+
+  private pastSchool(actor: User): School {
+    this.role(actor, 'teacher', 'principal');
+    return this.school(actor);
+  }
+
+  private pastView(p: PastPaper) {
+    return { ...p, uploadedByName: this.userById(p.uploadedBy)?.name ?? '' };
+  }
+
+  /** Past board papers the school uploaded, newest year first. Teachers and the principal see every paper in the school. */
+  listPastPapers(actor: User, opts: { grade?: number; subject?: string } = {}) {
+    const school = this.pastSchool(actor);
+    return this.db.pastPapers
+      .filter((p) => p.schoolId === school.id && (opts.grade == null || p.grade === opts.grade) && (!opts.subject || p.subject === opts.subject))
+      .sort((a, b) => b.year - a.year || b.createdAt.localeCompare(a.createdAt))
+      .map((p) => this.pastView(p));
+  }
+
+  /**
+   * Upload a previous year's question paper (a PDF or page photos). It is stored as "reading" at once;
+   * the reader lists its questions in the background, and the paper turns "ready" or "failed".
+   * Page images are not kept, only the questions.
+   */
+  uploadPastPaper(actor: User, input: { grade: number; subject: string; year: number; session: string; chapters?: string[]; pages: ScriptPage[] }) {
+    const school = this.pastSchool(actor);
+    const grade = Number(input.grade);
+    if (!(PAST_PAPER_GRADES as readonly number[]).includes(grade)) throw new PortalError(400, 'Past papers are for Class 10 (SSLC) and Class 12 (HSC).');
+    const subject = String(input.subject ?? '').trim();
+    if (!this.db.classes.some((c) => c.schoolId === school.id && c.grade === grade && c.subjects.includes(subject))) throw new PortalError(400, `No Class ${grade} in your school studies ${subject || 'that subject'}.`);
+    const year = Math.round(Number(input.year));
+    if (!(year >= 2000 && year <= this.now().getFullYear())) throw new PortalError(400, 'Pick the year the paper was set.');
+    const session = (PAST_SESSIONS as readonly string[]).includes(input.session) ? input.session : 'March';
+    const pages = Array.isArray(input.pages) ? input.pages.filter((p) => p?.dataUrl || p?.transcript) : [];
+    if (!pages.length) throw new PortalError(400, 'Add the question paper as a PDF or photos of its pages.');
+    if (pages.length > 40) throw new PortalError(400, 'Add at most 40 photos. For a longer paper, upload it as one PDF.');
+    const label = `${boardOf(grade)} ${session} ${year}`;
+    if (this.db.pastPapers.some((p) => p.schoolId === school.id && p.grade === grade && p.subject === subject && p.label === label)) throw new PortalError(409, `${label} ${subject} is already uploaded. Delete it first to upload it again.`);
+    const paper: PastPaper = { id: uid('pst'), schoolId: school.id, grade, subject, year, session, label, files: pages.length, status: 'reading', questions: [], uploadedBy: actor.id, createdAt: this.now().toISOString() };
+    this.db.pastPapers.push(paper);
+    this.audit(actor, school.id, 'pastpaper.uploaded', `Class ${grade} ${subject}: ${label}`);
+    this.changed();
+    const chapters = (Array.isArray(input.chapters) ? input.chapters : []).map((c) => String(c).trim()).filter(Boolean).slice(0, 40);
+    const run = this.readPastPaper(paper.id, pages, chapters).finally(() => this.pastReads.delete(paper.id));
+    this.pastReads.set(paper.id, run);
+    return this.pastView(paper);
+  }
+
+  private async readPastPaper(id: string, pages: ScriptPage[], chapters: string[]) {
+    const p0 = this.db.pastPapers.find((x) => x.id === id);
+    if (!p0) return;
+    let questions: PastQuestion[] = [];
+    let error: string | undefined;
+    try {
+      questions = cleanPastQuestions(await this.paperReader.read({ grade: p0.grade, subject: p0.subject, label: p0.label, chapters, pages }), chapters);
+      if (!questions.length) error = 'No questions were found. Check that the file is the question paper and the pages are clear, then upload it again.';
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'The paper could not be read.';
+    }
+    // The paper may have been deleted while it was being read.
+    const p = this.db.pastPapers.find((x) => x.id === id);
+    if (!p) return;
+    Object.assign(p, error ? { status: 'failed', error, questions: [] } : { status: 'ready', error: undefined, questions }, { reader: this.paperReader.name, readAt: this.now().toISOString() });
+    this.changed();
+  }
+
+  /** The teacher who uploaded a paper, or the principal, can delete it. */
+  deletePastPaper(actor: User, paperId: string) {
+    const school = this.pastSchool(actor);
+    const p = this.db.pastPapers.find((x) => x.id === paperId && x.schoolId === school.id);
+    if (!p) throw new PortalError(404, 'Paper not found.');
+    if (actor.role !== 'principal' && p.uploadedBy !== actor.id) throw new PortalError(403, 'Only the teacher who uploaded it, or the principal, can delete this paper.');
+    this.db.pastPapers = this.db.pastPapers.filter((x) => x.id !== p.id);
+    this.audit(actor, school.id, 'pastpaper.deleted', `Class ${p.grade} ${p.subject}: ${p.label}`);
+    this.changed();
+    return { ok: true };
+  }
+
+  /** Questions from the ready past papers of a standard and subject, grouped and ranked by how often they were asked. */
+  importantQuestions(actor: User, grade: number, subject: string) {
+    const school = this.pastSchool(actor);
+    const papers = this.db.pastPapers.filter((p) => p.schoolId === school.id && p.grade === Number(grade) && p.subject === subject);
+    const ready = papers.filter((p) => p.status === 'ready');
+    return { papers: ready.length, reading: papers.filter((p) => p.status === 'reading').length, questions: rankImportant(ready) };
   }
 
   // ---------------------------------------------------------------- exams and marks

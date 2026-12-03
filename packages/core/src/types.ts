@@ -287,6 +287,42 @@ export interface OnlineAttempt {
   answers: (number | null)[]; score: number; of: number; submittedAt: string;
 }
 
+export type PastQuestionType = 'mcq' | 'short' | 'long' | 'construct';
+
+/** One question read from a past paper. */
+export interface PastQuestion {
+  no: string;
+  text: string;
+  opts?: string[];
+  marks: number;
+  type: PastQuestionType;
+  chapter: string;
+  /** A short name for what the question asks, so the same question in another year can be matched. */
+  topic?: string;
+  /** A short model answer drafted by the AI; teachers check it before use. */
+  key?: string;
+}
+
+/** A previous year's board question paper a teacher uploaded. Only the questions are kept, not the page images. */
+export interface PastPaper {
+  id: string;
+  schoolId: string;
+  grade: number;
+  subject: string;
+  year: number;
+  session: string;
+  /** "SSLC March 2025" */
+  label: string;
+  files: number;
+  status: 'reading' | 'ready' | 'failed';
+  error?: string;
+  reader?: 'mock' | 'claude';
+  questions: PastQuestion[];
+  uploadedBy: string;
+  createdAt: string;
+  readAt?: string;
+}
+
 export interface Db {
   schools: School[];
   users: User[];
@@ -305,6 +341,7 @@ export interface Db {
   staffLeave: StaffLeave[];
   onlineTests: OnlineTest[];
   onlineAttempts: OnlineAttempt[];
+  pastPapers: PastPaper[];
   exams: Exam[];
   marks: MarkSheet[];
   scripts: AnswerScript[];

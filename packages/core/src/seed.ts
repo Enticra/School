@@ -2,11 +2,12 @@
 // fictional and shown in the app with a "Sample data" label.
 import type {
   AnswerScript, ArchivedReport, AttendanceMark, AttendanceRecord, ClassRoom, Db, Exam, ExamHall, ExamPlan, Homework, HomeworkSubmission, MarkSheet, OnlineAttempt, OnlineTest, OutboundMessage,
-  Question, School, SchoolSettings, StaffAttendance, StaffLeave, Student, User,
+  PastPaper, Question, School, SchoolSettings, StaffAttendance, StaffLeave, Student, User,
 } from './types';
 import { academicYear, addDays, examTimingFor, hhmm, isoDate, lastSchoolDays, localDates, prng, round1 } from './util';
 import { render } from './templates';
 import { pickQuestions } from './questions';
+import { samplePastQuestions } from './pastPapers';
 import { allocateSeats, groupSittings } from './seating';
 
 export const SEED_VERSION = 11;
@@ -559,6 +560,12 @@ export function createSeed(now: Date = new Date()): Db {
       onlineAttempts.push({ id: `oa_${t.id}_${st.id}`, schoolId: t.schoolId, testId: t.id, studentId: st.id, answers, score: answers.filter((a, i) => a === t.questions[i].answer).length, of: t.questions.length, submittedAt: d.toISOString() });
     }
   }
+  // Four past SSLC Maths papers, already read, so the important-questions list has something to show.
+  const pastPapers: PastPaper[] = [1, 2, 3, 4].map((back) => {
+    const year = now.getFullYear() - back;
+    const label = `SSLC March ${year}`;
+    return { id: `pst_s1_10m_${year}`, schoolId: s1.id, grade: 10, subject: 'Maths', year, session: 'March', label, files: 1, status: 'ready', reader: 'mock', questions: samplePastQuestions(10, 'Maths', label, []), uploadedBy: 'u_s1_maths', createdAt: stamp(isoDate(addDays(now, -20 - back)), '16:00'), readAt: stamp(isoDate(addDays(now, -20 - back)), '16:01') };
+  });
   const rndStaff = prng(91);
   const staffAttendance: StaffAttendance[] = lastSchoolDays(addDays(now, -1), 20).map((d) => ({
     id: `sat_${d}`, schoolId: s1.id, date: d, markedBy: 'u_s1_principal', at: stamp(d, '09:20'),
@@ -598,7 +605,7 @@ export function createSeed(now: Date = new Date()): Db {
   }
 
   return {
-    schools: [s1, s2], users, classes, students, attendance, reportArchive, homework, submissions, formerStudents: [], halls, examPlans, timetableEdits: [], staffAttendance, staffLeave, onlineTests, onlineAttempts, exams, marks, scripts, messages,
+    schools: [s1, s2], users, classes, students, attendance, reportArchive, homework, submissions, formerStudents: [], halls, examPlans, timetableEdits: [], staffAttendance, staffLeave, onlineTests, onlineAttempts, pastPapers, exams, marks, scripts, messages,
     audit: [{ id: 'aud_1', schoolId: s1.id, actorId: 'u_enticra', action: 'school.created', detail: `Pilot school set up and ${students.filter((x) => x.schoolId === s1.id).length} students imported from EMIS`, at: s1.createdAt }],
     meta: { seededAt: now.toISOString(), seedVersion: SEED_VERSION },
   };
