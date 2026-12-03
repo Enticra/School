@@ -620,3 +620,67 @@ describe('online tests', () => {
     expect(at(20).listOnlineTests(u('u_s1_student')).some((x) => x.id === r.id)).toBe(false);
   });
 });
+
+describe('class books', () => {
+  // A small, valid-looking PDF made bigger than one part, so it travels in two.
+  const pdf = (bytes: number) => { const b = Buffer.alloc(bytes, 32); b.write('%PDF-1.4\n'); return b.toString('base64'); };
+  const upload = async (p: Portal, actor: User, input: { classIds: string[]; subject: string; title: string }, base64: string, size: number) => {
+    const s = p.startBookUpload(actor, { ...input, fileName: 'book.pdf', size });
+    for (let i = 0; i < s.parts; i++) p.sendBookPart(actor, s.uploadId, i, base64.slice(i * s.partSize, (i + 1) * s.partSize));
+    return p.finishBookUpload(actor, s.uploadId);
+  };
+
+  it('lets a teacher upload a PDF in parts, and students of that class read it back', async () => {
+    const size = 2_500_000;
+    const data = pdf(size);
+    const row = await upload(portal, u('u_s1_maths'), { classIds: ['cls_s1_10a'], subject: 'Maths', title: 'Mathematics Volume 1' }, data, size);
+    expect(row.parts).toBe(2);
+    expect(row.classLabel).toBe('10-A');
+    const student = u('u_s1_student');
+    const list = portal.listBooks(student);
+    expect(list.map((b) => b.title)).toEqual(['Mathematics Volume 1']);
+    expect(list[0].canEdit).toBe(false);
+    const first = await portal.readBookPart(student, row.id, 0);
+    const second = await portal.readBookPart(student, row.id, 1);
+    expect(first.parts).toBe(2);
+    expect(first.data + second.data).toBe(data);
+    expect(first.type).toBe('application/pdf');
+  });
+
+  it('keeps books to their classes and school', async () => {
+    const row = portal.addBookLink(u('u_s1_maths'), { classIds: ['cls_s1_10b'], subject: 'Maths', title: 'Maths', url: 'https://example.org/maths.pdf' });
+    expect(portal.listBooks(u('u_s1_student'))).toHaveLength(0);
+    await expect(portal.readBookPart(u('u_s1_student'), row.id)).rejects.toMatchObject({ status: 403 });
+    expect(portal.listBooks(u('u_s2_principal'))).toHaveLength(0);
+    expectError(() => portal.updateBook(u('u_s2_principal'), row.id, { classIds: ['cls_s2_10a'], subject: 'Maths', title: 'x' }), 403);
+  });
+
+  it('checks who may add, change and remove books', async () => {
+    // Not their subject, not their class: refused.
+    expectError(() => portal.addBookLink(u('u_s1_maths'), { classIds: ['cls_s1_10a'], subject: 'Science', title: 'Science', url: 'https://example.org/s.pdf' }), 403);
+    expectError(() => portal.addBookLink(u('u_s1_maths'), { classIds: ['cls_s1_9a'], subject: 'Maths', title: 'Maths', url: 'https://example.org/m.pdf' }), 403);
+    // A class advisor may add any subject's book for their own class.
+    const advisor = portal.addBookLink(u('u_s1_science'), { classIds: ['cls_s1_10a'], subject: 'Tamil', title: 'Tamil', url: 'https://example.org/t.pdf' });
+    expect(advisor.kind).toBe('link');
+    expectError(() => portal.addBookLink(u('u_s1_student'), { classIds: ['cls_s1_10a'], subject: 'Maths', title: 'M', url: 'https://example.org/m.pdf' }), 403);
+    expectError(() => portal.addBookLink(u('u_s1_maths'), { classIds: ['cls_s1_10a'], subject: 'Maths', title: 'M', url: 'http://example.org/m.pdf' }), 400);
+    // Only the teacher who added it, or the principal, can change it.
+    await expect(portal.removeBook(u('u_s1_english'), advisor.id)).rejects.toMatchObject({ status: 403 });
+    expect(portal.updateBook(u('u_s1_principal'), advisor.id, { classIds: ['cls_s1_10a', 'cls_s1_10b'], subject: 'Tamil', title: 'Tamil Iyal' }).classLabel).toBe('10-A, 10-B');
+    await portal.removeBook(u('u_s1_science'), advisor.id);
+    expect(portal.listBooks(u('u_s1_principal'))).toHaveLength(0);
+  });
+
+  it('refuses files that are not PDFs, too big, or arrive broken', async () => {
+    const t = u('u_s1_maths');
+    const input = { classIds: ['cls_s1_10a'], subject: 'Maths', title: 'M' };
+    expectError(() => portal.startBookUpload(t, { ...input, fileName: 'book.docx', size: 100, type: 'application/msword' }), 400);
+    expectError(() => portal.startBookUpload(t, { ...input, fileName: 'book.pdf', size: 41 * 1024 * 1024 }), 400);
+    const s = portal.startBookUpload(t, { ...input, fileName: 'book.pdf', size: 30 });
+    expectError(() => portal.sendBookPart(t, s.uploadId, 0, 'short'), 400);
+    expectError(() => portal.sendBookPart(u('u_s1_science'), s.uploadId, 0, 'x'.repeat(40)), 404);
+    portal.sendBookPart(t, s.uploadId, 0, Buffer.alloc(30, 65).toString('base64'));
+    await expect(portal.finishBookUpload(t, s.uploadId)).rejects.toMatchObject({ status: 400 });
+    expect(portal.listBooks(t)).toHaveLength(0);
+  });
+});

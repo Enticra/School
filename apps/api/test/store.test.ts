@@ -90,3 +90,19 @@ describe.each(targets)('database store (%s)', (_name, target) => {
     } finally { await t.done(); }
   });
 });
+
+describe('book files', () => {
+  it('keeps uploaded files in their own table and returns them unchanged', async () => {
+    const { sqlFileStore, migrate } = await import('../src/store');
+    const sql = await connect({});
+    try {
+      await migrate(sql);
+      const files = sqlFileStore(sql);
+      const base64 = Buffer.from('%PDF-1.4 sample book').toString('base64');
+      await files.put('bk_1', 'sch_1', { type: 'application/pdf', base64 });
+      expect(await files.get('bk_1')).toEqual({ type: 'application/pdf', base64 });
+      await files.remove('bk_1');
+      expect(await files.get('bk_1')).toBeNull();
+    } finally { await sql.close(); }
+  });
+});

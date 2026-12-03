@@ -1,7 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Portal, PortalError, RPC_METHODS, type Db, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type User } from '@enticra/core';
+import { Portal, PortalError, RPC_METHODS, type Db, type FileStore, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type User } from '@enticra/core';
 import { PageError, preparePages } from './pages';
 import { preparePaperFiles } from './paperReader';
 import { OtpAuth } from './auth';
@@ -16,6 +16,8 @@ export interface AppOptions {
   grader?: Grader;
   /** Reads uploaded past question papers (Claude when ANTHROPIC_API_KEY is set). */
   paperReader?: PaperReader;
+  /** Where uploaded book PDFs are kept (the database in production; memory when left out). */
+  files?: FileStore;
   webDist?: string;
   sendWhatsApp?: (msg: OutboundMessage) => void | Promise<void>;
   sendOtp?: (phone: string, code: string) => void;
@@ -28,7 +30,7 @@ type AuthedRequest = Request & { user?: User; token?: string };
 export function createApp(opts: AppOptions) {
   let live: WhatsAppLive | null = null;
   const onMessage = async (m: OutboundMessage) => { await opts.sendWhatsApp?.(m); await live?.handle(m); };
-  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, onChange: opts.save, onMessage });
+  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, onChange: opts.save, onMessage, files: opts.files });
   if (opts.whatsApp) live = new WhatsAppLive(opts.whatsApp.config, portal, opts.whatsApp.routesFile, opts.whatsApp.fetchFn);
   const auth = new OtpAuth(opts.devMode, opts.sendOtp ?? (() => {}));
   const app = express();

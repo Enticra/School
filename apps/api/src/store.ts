@@ -1,4 +1,4 @@
-import { createSeed, SEED_VERSION, type Db } from '@enticra/core';
+import { createSeed, SEED_VERSION, type Db, type FileStore } from '@enticra/core';
 
 /**
  * PostgreSQL persistence.
@@ -21,7 +21,7 @@ import { createSeed, SEED_VERSION, type Db } from '@enticra/core';
 
 export const COLLECTIONS = [
   'schools', 'users', 'classes', 'students', 'attendance', 'homework', 'submissions', 'formerStudents',
-  'reportArchive', 'halls', 'examPlans', 'timetableEdits', 'staffAttendance', 'staffLeave', 'onlineTests', 'onlineAttempts', 'pastPapers', 'exams',
+  'reportArchive', 'halls', 'examPlans', 'timetableEdits', 'staffAttendance', 'staffLeave', 'onlineTests', 'onlineAttempts', 'pastPapers', 'books', 'exams',
   'marks', 'scripts', 'messages', 'audit',
 ] as const satisfies readonly Exclude<keyof Db, 'meta'>[];
 type Collection = (typeof COLLECTIONS)[number];
@@ -85,6 +85,33 @@ export async function migrate(sql: { query: Query }) {
       updated_at timestamptz NOT NULL DEFAULT now())`);
     await sql.query(`CREATE INDEX IF NOT EXISTS ${t}_school_idx ON ${t} (school_id)`);
   }
+  // Uploaded files (book PDFs), kept apart from the in-memory data and read only when someone opens one.
+  await sql.query(`CREATE TABLE IF NOT EXISTS enticra_files (
+    id text PRIMARY KEY,
+    school_id text,
+    type text NOT NULL,
+    data bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now())`);
+}
+
+/** Files in the enticra_files table, stored as bytes and handed back as base64. */
+export function sqlFileStore(sql: { query: Query }): FileStore {
+  return {
+    async put(id, schoolId, file) {
+      await sql.query(
+        `INSERT INTO enticra_files (id, school_id, type, data) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (id) DO UPDATE SET school_id = EXCLUDED.school_id, type = EXCLUDED.type, data = EXCLUDED.data, created_at = now()`,
+        [id, schoolId, file.type, Buffer.from(file.base64, 'base64')],
+      );
+    },
+    async get(id) {
+      const r = await sql.query<{ type: string; data: Uint8Array }>(`SELECT type, data FROM enticra_files WHERE id = $1`, [id]);
+      if (!r.rows.length) return null;
+      const d = r.rows[0].data;
+      return { type: r.rows[0].type, base64: Buffer.from(d.buffer, d.byteOffset, d.byteLength).toString('base64') };
+    },
+    async remove(id) { await sql.query(`DELETE FROM enticra_files WHERE id = $1`, [id]); },
+  };
 }
 
 type Snapshot = Record<Collection, Map<string, { seq: number; json: string }>>;
@@ -141,6 +168,8 @@ export interface Store {
   save(): void;
   /** Writes any pending changes now. */
   flush(): Promise<void>;
+  /** Uploaded files (book PDFs). */
+  files: FileStore;
   /** Replaces everything with fresh sample data. */
   reset(): Promise<void>;
   close(): Promise<void>;
@@ -200,6 +229,7 @@ export async function openStore(sql: Sql, opts: { delayMs?: number; log?: (msg: 
     db: live,
     seeded,
     kind: sql.kind,
+    files: sqlFileStore(sql),
     save() { dirty = true; schedule(delay); },
     async flush() {
       if (timer) { clearTimeout(timer); timer = null; }
@@ -214,6 +244,7 @@ export async function openStore(sql: Sql, opts: { delayMs?: number; log?: (msg: 
       Object.assign(live, fresh);
       dirty = true;
       await store.flush();
+      await sql.query(`DELETE FROM enticra_files`);
     },
     async close() { try { await store.flush(); } finally { await sql.close(); } },
   };

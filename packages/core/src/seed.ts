@@ -605,7 +605,7 @@ export function createSeed(now: Date = new Date()): Db {
   }
 
   return {
-    schools: [s1, s2], users, classes, students, attendance, reportArchive, homework, submissions, formerStudents: [], halls, examPlans, timetableEdits: [], staffAttendance, staffLeave, onlineTests, onlineAttempts, pastPapers, exams, marks, scripts, messages,
+    schools: [s1, s2], users, classes, students, attendance, reportArchive, homework, submissions, formerStudents: [], halls, examPlans, timetableEdits: [], staffAttendance, staffLeave, onlineTests, onlineAttempts, pastPapers, books: [], exams, marks, scripts, messages,
     audit: [{ id: 'aud_1', schoolId: s1.id, actorId: 'u_enticra', action: 'school.created', detail: `Pilot school set up and ${students.filter((x) => x.schoolId === s1.id).length} students imported from EMIS`, at: s1.createdAt }],
     meta: { seededAt: now.toISOString(), seedVersion: SEED_VERSION },
   };
