@@ -466,7 +466,7 @@ const STAFF: StaffRow[] = [
 ];
 
 export function Staff() {
-  const { toast } = useApp();
+  const { toast, go } = useApp();
   const [tab, setTab] = useState<'people' | 'attendance' | 'leave' | 'payroll' | 'appraisal'>('people');
   const [staff, setStaff] = useDemo<StaffRow[]>('staff-list', STAFF);
   const [edit, setEdit] = useState<null | { at: number | null; f: { name: string; role: string; basic: string; phone: string } }>(null);
@@ -497,7 +497,7 @@ export function Staff() {
       {tab === 'people' && (
         <div className="card">
           <div className="card-head"><h2>Staff list</h2><button className="btn sm" onClick={() => setEdit({ at: null, f: { name: '', role: '', basic: '', phone: '' } })}><Icon name="plus" size={16} />Add staff member</button></div>
-          <p className="dim small" style={{ marginBottom: 8 }}>Everyone on the payroll. A teacher’s classes, subjects and sign-in are set in Teachers.</p>
+          <div className="row between" style={{ marginBottom: 8, gap: 8 }}><p className="dim small" style={{ margin: 0 }}>Everyone on the payroll. To give a teacher their own sign-in and send them an invite, add them in Teachers.</p><button className="btn sm ghost" onClick={() => go({ page: 'teachers' })}><Icon name="send" size={16} />Invite teachers to sign in</button></div>
           <Table head={['Name', 'Role', 'Mobile', 'Basic pay', '']} empty="No staff yet." rows={staff.map((x, i) => [<b key="n">{x.name}</b>, x.role, <span key="p" className="num">{x.phone || '–'}</span>, <span key="b" className="num">{inr(x.basic)}</span>,
             <span key="a" className="row" style={{ gap: 4, flexWrap: 'nowrap' }}><button className="btn sm ghost" onClick={() => setEdit({ at: i, f: { name: x.name, role: x.role, basic: String(x.basic), phone: x.phone ?? '' } })}>Edit</button><button className="btn sm quiet" onClick={async () => { if (await ask({ title: `Remove ${x.name} from staff?`, body: 'They leave the staff list and are not in the next payroll run. Payslips already issued are kept.', confirm: 'Remove', danger: true })) { setStaff(staff.filter((_, j) => j !== i)); toast(`${x.name} removed from staff.`); } }}>Remove</button></span>])} />
         </div>

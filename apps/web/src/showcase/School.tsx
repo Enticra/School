@@ -65,6 +65,7 @@ export function Teachers() {
   const [tab, setTab] = useState<'teachers' | 'classes'>('teachers');
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [inviting, setInviting] = useState<{ name: string; phone: string } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [classEdit, setClassEdit] = useState<null | { id: string | null }>(null);
   const [former, setFormer] = useState(false);
@@ -85,11 +86,12 @@ export function Teachers() {
   };
   return (
     <>
-      <PageHead eyebrow="People" title="Teachers" lede="Every teacher with the classes and subjects they teach, and how those classes are doing. Standards, sections, class advisors and subject teachers are set in Classes and standards.">
+      <PageHead eyebrow="People" title="Teachers" lede="Every teacher with the classes and subjects they teach, and how those classes are doing. To bring a teacher in, use Add teacher: it gives them a sign-in with their mobile number, and you can then send them an invite on WhatsApp.">
         {(left.data?.length ?? 0) > 0 && <button className="btn ghost" onClick={() => setFormer(true)}>Former teachers ({left.data!.length})</button>}
         <button className="btn ghost" onClick={() => setClassEdit({ id: null })}><Icon name="plus" size={18} />Add class</button>
-        <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={18} />Add teacher</button>
+        <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={18} />Add and invite teacher</button>
       </PageHead>
+      <InviteModal teacher={inviting} onClose={() => setInviting(null)} />
       <Modal open={former} onClose={() => setFormer(false)} title="Former teachers">
         {!left.data?.length ? <div className="empty">No former teachers.</div> : <div className="list">{left.data.map((x) => <div key={x.id} className="row between"><span><b>{x.name}</b><div className="dim small">{x.subjects.join(', ')} · removed {formatDate(x.removedAt.slice(0, 10))}</div></span><button className="btn sm ghost" disabled={busy} onClick={() => void run(() => api.restoreTeacher(x.id), (r) => `${r.name} restored. Give them classes again with Edit.`)}>Restore</button></div>)}</div>}
       </Modal>
@@ -111,7 +113,7 @@ export function Teachers() {
             <span key="t" className="num">{x.pairs.reduce((s, p) => s + p.tests, 0)}</span>,
             <div key="a" style={{ minWidth: 110 }}>{x.avgPct === null ? '–' : <Bar value={x.avgPct} label="" thresholds={[45, 60]} />}</div>,
             pct(x.passPct), <span key="h" className="num">{x.pairs.reduce((s, p) => s + p.homework, 0)}</span>,
-            <span key="o" className="row" style={{ gap: 4, flexWrap: 'nowrap' }}><button className="btn sm ghost" onClick={() => setOpen(x.id)}>Details</button><button className="btn sm quiet" onClick={() => setEditing(x.id)}>Edit</button></span>,
+            <span key="o" className="row" style={{ gap: 4, flexWrap: 'nowrap' }}><button className="btn sm ghost" onClick={() => setOpen(x.id)}>Details</button><button className="btn sm quiet" onClick={() => setInviting({ name: x.name, phone: x.phone })}>Invite</button><button className="btn sm quiet" onClick={() => setEditing(x.id)}>Edit</button></span>,
           ])} />
         </div>
       )}
@@ -143,6 +145,7 @@ export function Teachers() {
             <Table head={['Class', 'Subject', 'Students', 'Tests', 'Average', 'Pass rate', 'Homework (30 days)']} rows={cur.pairs.map((p) => [<b key="c">{p.classLabel}</b>, p.subject, p.students, p.tests, <div key="a" style={{ minWidth: 110 }}>{p.avgPct === null ? '–' : <Bar value={p.avgPct} label="" thresholds={[45, 60]} />}</div>, pct(p.passPct), p.homework])} empty="No classes assigned yet." />
             <div className="row">
               <button className="btn ghost" onClick={() => { setOpen(null); go({ page: 'timetable', id: `t:${cur.id}` }); }}><Icon name="grid" size={18} />See timetable</button>
+              <button className="btn ghost" onClick={() => { setOpen(null); setInviting({ name: cur.name, phone: cur.phone }); }}><Icon name="send" size={18} />Send sign-in invite</button>
               <button className="btn ghost" onClick={() => { setOpen(null); setEditing(cur.id); }}><Icon name="pen" size={18} />Edit</button>
               <button className="btn ghost" disabled={busy} onClick={() => void run(() => api.setExamCoordinator(cur.id, !cur.examCoordinator), (r) => r.examCoordinator ? `${r.name} is now exam coordinator and can plan exams, halls, seating and hall tickets.` : `${r.name} is no longer exam coordinator.`)}>{cur.examCoordinator ? 'Stop being exam coordinator' : 'Make exam coordinator'}</button>
               {cur.classTeacherOf.length ? <span className="dim small" style={{ marginLeft: 'auto' }}>Class advisor of {cur.classTeacherOf.map((k) => k.classLabel).join(', ')}: change that first to remove them.</span>
@@ -151,14 +154,47 @@ export function Teachers() {
           </div>
         )}
       </Modal>
-      <AddTeacherModal open={adding} onClose={() => setAdding(false)} classes={classes.data} />
+      <AddTeacherModal open={adding} onClose={() => setAdding(false)} classes={classes.data} onAdded={(x) => setInviting({ name: x.name, phone: x.phone })} />
       {confirmEl}
     </>
   );
 }
 
+/** The invite a principal sends a new teacher: the portal's address and the number they sign in with. */
+export function inviteText(o: { name: string; phone: string; school: string; from: string; link: string }) {
+  const p = o.phone.replace(/\D/g, '').slice(-10);
+  return `Hello ${o.name},\n\nYou have been added as a teacher at ${o.school} on Enticra School.\n\nTo join:\n1. Open ${o.link}\n2. Sign in with your mobile number ${p.slice(0, 5)} ${p.slice(5)}\n3. Enter the one-time code you get. There is no password.\n\nYou will see your classes, timetable, attendance, homework and tests.\n\n${o.from}`;
+}
+
+/** Share a teacher's sign-in invite: copy it, or open WhatsApp with it ready to send. Nothing is sent automatically. */
+function InviteModal({ teacher, onClose }: { teacher: { name: string; phone: string } | null; onClose: () => void }) {
+  const { session, toast } = useApp();
+  const text = teacher ? inviteText({ name: teacher.name, phone: teacher.phone, school: session.school?.name ?? 'our school', from: `${session.user.name}${session.user.role === 'principal' ? ', Principal' : ''}`, link: window.location.origin }) : '';
+  const phone = teacher?.phone.replace(/\D/g, '').slice(-10) ?? '';
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); toast('Invite copied. Paste it into WhatsApp, SMS or email.'); }
+    catch { toast('Could not copy. Select the text and copy it.', 'err'); }
+  };
+  return (
+    <Modal open={!!teacher} onClose={onClose} title={teacher ? `Invite ${teacher.name}` : ''}>
+      {teacher && (
+        <div className="stack" style={{ gap: 12 }}>
+          <p className="small">{teacher.name} can sign in now with <b>+91 {phone}</b>. Send them this message so they know where to go. There is no code to type: their mobile number is their invite.</p>
+          <textarea className="input" readOnly rows={11} value={text} aria-label="Invite message" onFocus={(e) => e.currentTarget.select()} />
+          <div className="row">
+            <a className="btn" style={{ textDecoration: 'none' }} href={`https://wa.me/91${phone}?text=${encodeURIComponent(text)}`} target="_blank" rel="noopener noreferrer"><Icon name="chat" size={18} />Send on WhatsApp</a>
+            <button type="button" className="btn ghost" onClick={() => void copy()}><Icon name="file" size={18} />Copy message</button>
+            <button type="button" className="btn quiet" onClick={onClose}>Done</button>
+          </div>
+          <p className="dim small">WhatsApp opens on your phone or computer with the message ready; you press send. To give the sign-in to someone else, edit the teacher’s mobile number.</p>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 type TeacherForm = { id: string; name: string; phone: string; subjects: string[]; classIds: string[]; classTeacherOf: string };
-function AddTeacherModal({ open, onClose, classes, teacher }: { open: boolean; onClose: () => void; classes: Cls[]; teacher?: TeacherForm }) {
+function AddTeacherModal({ open, onClose, classes, teacher, onAdded }: { open: boolean; onClose: () => void; classes: Cls[]; teacher?: TeacherForm; onAdded?: (t: { name: string; phone: string }) => void }) {
   const { api } = useApp();
   const { run, busy } = useAction();
   const [ask, confirmEl] = useConfirm();
@@ -178,7 +214,7 @@ function AddTeacherModal({ open, onClose, classes, teacher }: { open: boolean; o
       return;
     }
     const r = await run(() => api.addTeacher({ ...f, classTeacherOf: f.classTeacherOf || undefined }), (t) => `${t.name} added. They can sign in with +91 ${t.phone}.`);
-    if (r) onClose();
+    if (r) { onClose(); onAdded?.(r); }
   };
   return (
     <Modal open={open} onClose={onClose} title={teacher ? `Edit ${teacher.name}` : 'Add a teacher'}>
@@ -191,7 +227,7 @@ function AddTeacherModal({ open, onClose, classes, teacher }: { open: boolean; o
         <div className="field"><span className="label">Subjects</span><div className="row">{subjects.map((s) => <label key={s} className="row" style={{ gap: 6 }}><input type="checkbox" checked={f.subjects.includes(s)} onChange={() => toggle('subjects', s)} />{s}</label>)}</div></div>
         <div className="field"><span className="label">Classes they teach</span><div className="row">{classes.map((c) => <label key={c.id} className="row" style={{ gap: 6 }}><input type="checkbox" checked={f.classIds.includes(c.id)} onChange={() => toggle('classIds', c.id)} />{c.label}</label>)}</div></div>
         <div className="field"><label htmlFor="at-ct">Class advisor of (optional)</label><select id="at-ct" className="input" value={f.classTeacherOf} onChange={(e) => setF({ ...f, classTeacherOf: e.target.value })}><option value="">Not a class advisor</option>{classes.filter((c) => f.classIds.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}{c.classTeacherId === teacher?.id ? '' : ` (now ${c.teacher})`}</option>)}</select></div>
-        <p className="dim small">Their timetable is made from the subjects and classes chosen here. They see only these classes.</p>
+        <p className="dim small">Their timetable is made from the subjects and classes chosen here. They see only these classes.{!teacher && ' After you add them, you can send them an invite with the link and their sign-in number.'}</p>
         {teacher?.classTeacherOf && f.classTeacherOf !== teacher.classTeacherOf && <p className="small" style={{ color: 'var(--warn)' }}>A class always needs a class advisor. To hand over {classes.find((c) => c.id === teacher.classTeacherOf)?.label}, edit that class in By class and pick its new class advisor.</p>}
         <div className="row"><button className="btn" disabled={!ok || busy}>{teacher ? 'Save changes' : 'Add teacher'}</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
       </form>
