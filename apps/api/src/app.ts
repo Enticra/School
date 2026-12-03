@@ -1,8 +1,8 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Portal, PortalError, RPC_METHODS, type Db, type Grader, type OutboundMessage, type ScriptPage, type User } from '@enticra/core';
-import { PageError, preparePages } from './pages';
+import { Portal, PortalError, RPC_METHODS, textSplitter, type Db, type Grader, type OutboundMessage, type ScriptPage, type ScriptSplitter, type User } from '@enticra/core';
+import { PageError, prepareClassPdf, preparePages } from './pages';
 import { OtpAuth } from './auth';
 import { WhatsAppLive, type WhatsAppConfig } from './whatsapp';
 
@@ -13,6 +13,8 @@ export interface AppOptions {
   /** Which database is in use, for /api/health: 'postgres' (DATABASE_URL, e.g. Neon) or 'built-in'. */
   database?: string;
   grader?: Grader;
+  /** Finds each student's first page in a whole-class PDF. Defaults to reading printed text only. */
+  splitter?: ScriptSplitter;
   webDist?: string;
   sendWhatsApp?: (msg: OutboundMessage) => void | Promise<void>;
   sendOtp?: (phone: string, code: string) => void;
@@ -25,7 +27,7 @@ type AuthedRequest = Request & { user?: User; token?: string };
 export function createApp(opts: AppOptions) {
   let live: WhatsAppLive | null = null;
   const onMessage = async (m: OutboundMessage) => { await opts.sendWhatsApp?.(m); await live?.handle(m); };
-  const portal = new Portal(opts.db, { grader: opts.grader, onChange: opts.save, onMessage });
+  const portal = new Portal(opts.db, { grader: opts.grader, splitter: opts.splitter ?? textSplitter, preparePdf: prepareClassPdf, onChange: opts.save, onMessage });
   if (opts.whatsApp) live = new WhatsAppLive(opts.whatsApp.config, portal, opts.whatsApp.routesFile, opts.whatsApp.fetchFn);
   const auth = new OtpAuth(opts.devMode, opts.sendOtp ?? (() => {}));
   const app = express();
