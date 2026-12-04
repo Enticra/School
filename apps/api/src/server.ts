@@ -8,6 +8,7 @@ import { createClaudeSplitter } from './claudeSplitter';
 import { createClaudePaperReader } from './paperReader';
 import { openStoreFromEnv } from './store';
 import { whatsAppConfigFromEnv } from './whatsapp';
+import { createSmsSender, smsConfigFromEnv } from './sms';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Settings can live in a .env file at the project root (never commit it: it holds keys).
@@ -32,9 +33,16 @@ const paperReader = process.env.ANTHROPIC_API_KEY ? createClaudePaperReader({ mo
 const whatsAppConfig = whatsAppConfigFromEnv(process.env);
 const outbox = join(dataDir, 'outbox.log');
 const sendWhatsApp = (m: OutboundMessage) => appendFileSync(outbox, `${m.createdAt}\t${m.to}\t${m.template}\t${m.body}\n`);
-const sendOtp = (phone: string, code: string) => console.log(`[otp] ${phone}: ${devMode ? code : '******'}`);
+// Sign-in codes: SMS through 2Factor when SMS_PROVIDER is set (see apps/api/src/sms.ts). With demo login on, every
+// code is 123456 and nothing is sent. Without an SMS provider, codes are only noted in the log (masked), so nobody can sign in.
+let smsConfig: ReturnType<typeof smsConfigFromEnv> = null;
+try { smsConfig = smsConfigFromEnv(process.env); } catch (e) { console.error('[otp]', (e as Error).message); }
+const sendSms = smsConfig && !devMode ? createSmsSender(smsConfig) : null;
+const sendOtp = sendSms ?? ((phone: string, code: string) => console.log(`[otp] ${phone}: ${devMode ? code : '******'}`));
+const otpDelivery = sendSms ? `sms:${smsConfig!.provider}` : 'log';
+if (!devMode && !sendSms) console.warn('[otp] No SMS provider set (SMS_PROVIDER, TWOFACTOR_API_KEY): sign-in codes cannot reach anyone.');
 
-const created = createApp({ db: store.db, save: store.save, files: store.files, devMode, database: store.kind.startsWith('postgres') ? 'postgres' : 'built-in', grader, paperReader, splitter, webDist: join(here, '..', '..', 'web', 'dist'), sendWhatsApp, sendOtp,
+const created = createApp({ db: store.db, save: store.save, files: store.files, devMode, database: store.kind.startsWith('postgres') ? 'postgres' : 'built-in', grader, paperReader, splitter, webDist: join(here, '..', '..', 'web', 'dist'), sendWhatsApp, sendOtp, otpDelivery,
   whatsApp: whatsAppConfig ? { config: whatsAppConfig, routesFile: join(dataDir, 'whatsapp-routes.json') } : undefined });
 const { portal } = created;
 
@@ -42,7 +50,7 @@ const { portal } = created;
 setInterval(() => portal.releaseScheduled(), 60_000).unref();
 
 created.app.listen(port, () => {
-  console.log(`Enticra School API on http://localhost:${port}  (database: ${store.kind}, grader: ${grader.name}, demo login: ${devMode ? 'on, code 123456' : 'off'}, live WhatsApp: ${created.live ? created.live.mode : 'off'})`);
+  console.log(`Enticra School API on http://localhost:${port}  (database: ${store.kind}, grader: ${grader.name}, demo login: ${devMode ? 'on, code 123456' : 'off'}, sign-in codes: ${devMode ? 'demo' : otpDelivery}, live WhatsApp: ${created.live ? created.live.mode : 'off'})`);
 });
 
 // Write anything still pending before the process stops.

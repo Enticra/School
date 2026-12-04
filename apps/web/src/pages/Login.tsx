@@ -62,7 +62,7 @@ export function Login({ onSignedIn, theme, setTheme }: { onSignedIn: (s: Session
           <div>
             <div className="eyebrow" style={{ marginBottom: 8 }}>Sign in</div>
             <h2 style={{ fontSize: '1.7rem' }}>Welcome back</h2>
-            <p className="muted" style={{ marginTop: 6 }}>Use the mobile number your school has on record. We’ll send a 6-digit code on WhatsApp.</p>
+            <p className="muted" style={{ marginTop: 6 }}>Use the mobile number your school has on record. We’ll send a 6-digit code by SMS.</p>
           </div>
           {step === 'phone' ? (
             <form className="stack" onSubmit={(e) => { e.preventDefault(); void request(); }}>

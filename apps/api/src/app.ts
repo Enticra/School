@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Portal, PortalError, RPC_METHODS, textSplitter, type Db, type FileStore, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type ScriptSplitter, type User } from '@enticra/core';
 import { PageError, prepareClassPdf, preparePages } from './pages';
 import { preparePaperFiles } from './paperReader';
-import { OtpAuth } from './auth';
+import { DeliveryError, OtpAuth } from './auth';
 import { WhatsAppLive, type WhatsAppConfig } from './whatsapp';
 
 export interface AppOptions {
@@ -22,7 +22,10 @@ export interface AppOptions {
   files?: FileStore;
   webDist?: string;
   sendWhatsApp?: (msg: OutboundMessage) => void | Promise<void>;
-  sendOtp?: (phone: string, code: string) => void;
+  /** Delivers a sign-in code (SMS in production). May throw; the user is then asked to try again. */
+  sendOtp?: (phone: string, code: string) => void | Promise<void>;
+  /** How sign-in codes are delivered, for /api/health: e.g. 'sms:2factor', or 'log' when nothing is set up. */
+  otpDelivery?: string;
   /** Real WhatsApp for pitch demos: messages for registered sample parents go to real phones. */
   whatsApp?: { config: WhatsAppConfig; routesFile?: string; fetchFn?: typeof fetch };
 }
@@ -49,7 +52,7 @@ export function createApp(opts: AppOptions) {
 
   const phoneOf = (raw: unknown) => String(raw ?? '').replace(/\D/g, '').slice(-10);
 
-  app.get('/api/health', (_req, res) => { res.json({ ok: true, grader: portal.grader.name, devMode: opts.devMode, database: opts.database ?? 'unknown' }); });
+  app.get('/api/health', (_req, res) => { res.json({ ok: true, grader: portal.grader.name, devMode: opts.devMode, database: opts.database ?? 'unknown', signInCodes: opts.devMode ? 'demo' : opts.otpDelivery ?? 'log' }); });
 
   app.get('/api/config', (_req, res) => {
     res.json({
@@ -59,13 +62,17 @@ export function createApp(opts: AppOptions) {
     });
   });
 
-  app.post('/api/auth/request', (req, res) => {
+  app.post('/api/auth/request', async (req, res) => {
     const phone = phoneOf(req.body?.phone);
     if (phone.length !== 10) return void res.status(400).json({ error: 'Enter a 10-digit mobile number.' });
     // Same answer whether or not the number has an account, so numbers cannot be probed.
     if (portal.deactivatedPhone(phone)) return void res.status(403).json({ error: 'This sign-in was turned off because the student has left the school. Please contact the school office.' });
     if (!portal.userByPhone(phone)) return void res.json({ sent: true });
-    try { res.json(auth.request(phone)); } catch (e) { res.status(429).json({ error: (e as Error).message }); }
+    try { res.json(await auth.request(phone)); }
+    catch (e) {
+      if (e instanceof DeliveryError) { console.error('[otp] could not send code:', e.message); return void res.status(502).json({ error: 'We could not send the code just now. Please try again in a minute.' }); }
+      res.status(429).json({ error: (e as Error).message });
+    }
   });
 
   app.post('/api/auth/verify', (req, res) => {

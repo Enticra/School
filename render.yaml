@@ -32,7 +32,15 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       # 1 = sign in with code 123456 and list the sample accounts on the login page.
-      # Needed until OTP codes are delivered by WhatsApp/SMS: in production with this
-      # off, codes are only written to the server log. Never set it with real school data.
+      # Never set it with real school data. With it off, sign-in codes go out by SMS
+      # (below); see docs/sign-in-sms.md.
       - key: DEMO_LOGIN
+        sync: false
+      # Real sign-in codes by SMS through 2Factor: SMS_PROVIDER=2factor and the API key
+      # from the 2Factor dashboard. TWOFACTOR_TEMPLATE is optional (your own OTP template).
+      - key: SMS_PROVIDER
+        sync: false
+      - key: TWOFACTOR_API_KEY
+        sync: false
+      - key: TWOFACTOR_TEMPLATE
         sync: false
