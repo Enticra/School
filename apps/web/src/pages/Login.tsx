@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { backend, DEMO, onServerWaking, type Config, type Session } from '../api';
 import { EnticraLogo, Icon, initials } from '../ui';
 
-const ROLE_LABEL: Record<string, string> = { principal: 'Principal', teacher: 'Teacher', parent: 'Parent', student: 'Student', enticra_admin: 'Enticra admin' };
+const ROLE_LABEL: Record<string, string> = { principal: 'Principal', teacher: 'Teacher', parent: 'Parent', student: 'Student', driver: 'Bus driver', enticra_admin: 'Enticra admin' };
 
 export function Login({ onSignedIn, theme, setTheme }: { onSignedIn: (s: Session) => void; theme: 'light' | 'dark'; setTheme: (t: 'light' | 'dark') => void }) {
   const [config, setConfig] = useState<Config | null>(null);

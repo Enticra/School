@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { formatDate } from '@enticra/core';
 import { Icon, Loading, Modal, PageHead, Seg, useApp, useConfirm, useLoad } from '../ui';
-import { BusMap } from './Office';
 import { BotChat, Gallery, PtmBooking } from './Engage';
 import { GuidanceReport, REQS, type Req } from './People';
 import { Letterhead, PrintModal, QR, Table, Tabs, day, dayLabel, inr, useDemo } from './kit';
@@ -41,18 +40,6 @@ export function ParentFees() {
           <div className="row" style={{ justifyContent: 'center' }}><button className="btn" onClick={() => { setPaid(true); setOpen(false); toast('Payment received. Receipt R-2026-0431 sent on WhatsApp.'); }}>Simulate a successful payment</button><button className="btn ghost" onClick={() => setOpen(false)}>Not now</button></div>
         </div>
       </Modal>
-    </>
-  );
-}
-
-export function ParentBus() {
-  return (
-    <>
-      <PageHead eyebrow="School bus" title="Where is the bus?" lede="You get a WhatsApp message when the bus is 5 minutes from your stop, and when your child gets off at school." />
-      <div className="split" style={{ alignItems: 'start' }}>
-        <div className="card stack"><div className="row between"><b>Route 4 · TN 38 AB 1234</b><span className="pill accent"><span className="dot" />6 min away</span></div><BusMap /></div>
-        <div className="card"><div className="tl">{[['6:55', 'Left the depot'], ['7:12', 'Gandhi Park stop'], ['7:20', 'Market stop'], ['7:31', 'Your stop (expected)'], ['7:52', 'School']].map(([t, s], i) => <div key={t}><span className="num dim">{t}</span><span style={{ fontWeight: i === 3 ? 700 : undefined }}>{s}</span></div>)}</div><p className="dim small" style={{ marginTop: 10 }}>Driver: Mr. Selvam · Attendant: Mrs. Rani</p></div>
-      </div>
     </>
   );
 }

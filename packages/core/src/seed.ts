@@ -1,7 +1,7 @@
 // Sample data for the pilot demo. All people, schools and numbers here are
 // fictional and shown in the app with a "Sample data" label.
 import type {
-  AnswerScript, ArchivedReport, AttendanceMark, AttendanceRecord, ClassRoom, Db, Exam, ExamHall, ExamPlan, Homework, HomeworkSubmission, MarkSheet, OnlineAttempt, OnlineTest, OutboundMessage,
+  AnswerScript, ArchivedReport, AttendanceMark, AttendanceRecord, Bus, BusRoute, ClassRoom, Db, Exam, ExamHall, ExamPlan, Homework, HomeworkSubmission, MarkSheet, OnlineAttempt, OnlineTest, OutboundMessage,
   PastPaper, Question, School, SchoolSettings, StaffAttendance, StaffLeave, Student, User,
 } from './types';
 import { academicYear, addDays, examTimingFor, hhmm, isoDate, lastSchoolDays, localDates, prng, round1 } from './util';
@@ -10,7 +10,7 @@ import { pickQuestions } from './questions';
 import { samplePastQuestions } from './pastPapers';
 import { allocateSeats, groupSittings } from './seating';
 
-export const SEED_VERSION = 11;
+export const SEED_VERSION = 12;
 
 export function defaultSettings(board: SchoolSettings['board'] = 'Matriculation'): SchoolSettings {
   return {
@@ -267,6 +267,9 @@ export function createSeed(now: Date = new Date()): Db {
     { id: 'u_s1_maths9', schoolId: s1.id, role: 'teacher', name: 'Mrs. G. Anitha', phone: '9840010101', title: 'Maths teacher', classIds: ['cls_s1_9a'], subjects: ['Maths'], listed: false },
     { id: 'u_s1_parent', schoolId: s1.id, role: 'parent', name: 'Mrs. P. Priya', phone: '9840044444', title: 'Parent', studentIds: ['stu_cls_s1_10a_1', 'stu_cls_s1_9a_1'] },
     { id: 'u_s1_student', schoolId: s1.id, role: 'student', name: 'Arun Kumar P', phone: '9840055555', title: 'Student, 10-A', studentIds: ['stu_cls_s1_10a_1'] },
+    { id: 'u_s1_driver', schoolId: s1.id, role: 'driver', name: 'Mr. R. Selvam', phone: '9840012121', title: 'Bus driver, Route 4' },
+    { id: 'u_s1_driver2', schoolId: s1.id, role: 'driver', name: 'Mr. K. Murugan', phone: '9840013131', title: 'Bus driver, backup', listed: false },
+    { id: 'u_s1_driver3', schoolId: s1.id, role: 'driver', name: 'Mr. A. Babu', phone: '9840014141', title: 'Bus driver, Route 7', listed: false },
     { id: 'u_s2_principal', schoolId: s2.id, role: 'principal', name: 'Mrs. Mary Selvi', phone: '9841011111', title: 'Principal' },
     { id: 'u_s2_maths', schoolId: s2.id, role: 'teacher', name: 'Mr. Ravi Shankar', phone: '9841022222', title: 'Maths teacher', classIds: ['cls_s2_10a'], subjects: ['Maths'] },
     { id: 'u_s2_parent', schoolId: s2.id, role: 'parent', name: 'Mr. M. Senthil', phone: '9841033333', title: 'Parent', studentIds: ['stu_cls_s2_10a_4'] },
@@ -604,7 +607,32 @@ export function createSeed(now: Date = new Date()): Db {
     }
   }
 
+  // School buses for Sri Vidya (Coimbatore). Stop positions are approximate sample places.
+  const created = stamp(isoDate(addDays(now, -40)));
+  const buses: Bus[] = [
+    { id: 'bus_s1_5', schoolId: s1.id, plate: 'TN 38 AB 1234', name: 'Bus 5', seats: 40, attendant: 'Mrs. Rani', createdAt: created },
+    { id: 'bus_s1_7', schoolId: s1.id, plate: 'TN 38 CD 5678', name: 'Bus 7', seats: 36, attendant: 'Mrs. Kala', createdAt: created },
+    { id: 'bus_s1_9', schoolId: s1.id, plate: 'TN 37 EF 9012', name: 'Bus 9', seats: 30, createdAt: created },
+  ];
+  const kids = (cls: string, from: number, to: number) => students.filter((x) => x.classId === cls && x.rollNo >= from && x.rollNo <= to).map((x) => x.id);
+  const SCHOOL_STOP = { name: 'Sri Vidya school', lat: 11.0247, lng: 76.9437, studentIds: [] as string[] };
+  const busRoutes: BusRoute[] = [
+    { id: 'route_s1_4', schoolId: s1.id, name: 'Route 4', busId: 'bus_s1_5', driverId: 'u_s1_driver', backupDriverId: 'u_s1_driver2', createdAt: created, stops: [
+      { id: 'stop_s1_4_1', name: 'Gandhi Park', lat: 11.0026, lng: 76.9536, time: '07:10', studentIds: kids('cls_s1_10a', 2, 6) },
+      { id: 'stop_s1_4_2', name: 'R.S. Puram', lat: 11.0089, lng: 76.9498, time: '07:18', studentIds: [...kids('cls_s1_10a', 1, 1), ...kids('cls_s1_10b', 1, 3)] },
+      { id: 'stop_s1_4_3', name: 'Tatabad', lat: 11.0189, lng: 76.9555, time: '07:26', studentIds: [...kids('cls_s1_9a', 1, 4)] },
+      { id: 'stop_s1_4_4', ...SCHOOL_STOP, time: '07:40' },
+    ] },
+    { id: 'route_s1_7', schoolId: s1.id, name: 'Route 7', busId: 'bus_s1_7', driverId: 'u_s1_driver3', backupDriverId: 'u_s1_driver2', createdAt: created, stops: [
+      { id: 'stop_s1_7_1', name: 'Ganapathy', lat: 11.0400, lng: 76.9800, time: '07:05', studentIds: kids('cls_s1_10b', 4, 8) },
+      { id: 'stop_s1_7_2', name: 'Gandhipuram', lat: 11.0168, lng: 76.9674, time: '07:15', studentIds: kids('cls_s1_9a', 5, 9) },
+      { id: 'stop_s1_7_3', name: 'Race Course', lat: 11.0005, lng: 76.9740, time: '07:25', studentIds: kids('cls_s1_10a', 7, 10) },
+      { id: 'stop_s1_7_4', ...SCHOOL_STOP, time: '07:45' },
+    ] },
+  ];
+
   return {
+    buses, busRoutes, busTrips: [], busChanges: [], pushSubs: [],
     schools: [s1, s2], users, classes, students, attendance, reportArchive, homework, submissions, formerStudents: [], halls, examPlans, timetableEdits: [], staffAttendance, staffLeave, onlineTests, onlineAttempts, pastPapers, books: [], exams, marks, scripts, messages,
     audit: [{ id: 'aud_1', schoolId: s1.id, actorId: 'u_enticra', action: 'school.created', detail: `Pilot school set up and ${students.filter((x) => x.schoolId === s1.id).length} students imported from EMIS`, at: s1.createdAt }],
     meta: { seededAt: now.toISOString(), seedVersion: SEED_VERSION },

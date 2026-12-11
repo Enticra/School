@@ -21,7 +21,8 @@ import { createSeed, SEED_VERSION, type Db, type FileStore } from '@enticra/core
 
 export const COLLECTIONS = [
   'schools', 'users', 'classes', 'students', 'attendance', 'homework', 'submissions', 'formerStudents',
-  'reportArchive', 'halls', 'examPlans', 'timetableEdits', 'staffAttendance', 'staffLeave', 'onlineTests', 'onlineAttempts', 'pastPapers', 'books', 'exams',
+  'reportArchive', 'halls', 'examPlans', 'timetableEdits', 'staffAttendance', 'staffLeave', 'onlineTests', 'onlineAttempts', 'pastPapers', 'books',
+  'buses', 'busRoutes', 'busTrips', 'busChanges', 'pushSubs', 'exams',
   'marks', 'scripts', 'messages', 'audit',
 ] as const satisfies readonly Exclude<keyof Db, 'meta'>[];
 type Collection = (typeof COLLECTIONS)[number];

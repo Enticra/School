@@ -17,9 +17,12 @@ import { Admin } from './pages/Admin';
 import { Assistant, Insights, OnlineTests, QuestionBank, Syllabus, Timetable } from './showcase/Academics';
 import { Career, Certificates, Records, Requests, Wellbeing } from './showcase/People';
 import { Bot, Broadcast, Meetings } from './showcase/Engage';
-import { Admissions, Alumni, Branches, Campus, Compliance, Fees, Staff, Transport } from './showcase/Office';
+import { Admissions, Alumni, Branches, Campus, Compliance, Fees, Staff } from './showcase/Office';
+import { Transport } from './pages/Transport';
+import { AllRoutes, ParentBus } from './pages/Bus';
+import { DriverTrip } from './pages/Driver';
 import { Doubts, MyFuture, Practice, StudentHome, StudentProgress, StudentTests } from './showcase/StudentApp';
-import { ParentBus, ParentConnect, ParentFees, ParentFuture, ParentPrivacy } from './showcase/Family';
+import { ParentConnect, ParentFees, ParentFuture, ParentPrivacy } from './showcase/Family';
 import { ExamHall, StudentExams } from './showcase/Exams';
 import { ClassesAndStandards, MyClass } from './showcase/Classes';
 import { StaffAttendance, StaffLeave } from './showcase/StaffDesk';
@@ -46,13 +49,16 @@ const NAV: Record<Role, { label?: string; items: NavItem[] }[]> = {
     { items: [i('home', 'Today', 'home')] },
     { label: 'Daily', items: [i('attendance', 'Attendance', 'check', 'attendance'), i('homework', 'Homework', 'book', 'homework'), i('requests', 'Leave and requests', 'inbox'), i('timetable', 'Timetable', 'grid')] },
     { label: 'Academics', items: [i('tests', 'Tests and marks', 'pen', 'exams'), i('correction', 'AI correction', 'spark', 'aiGrading'), i('online', 'Online tests', 'list'), i('books', 'Class books', 'book'), i('qbank', 'Question papers', 'layers'), i('examhall', 'Exams and hall tickets', 'calendar', undefined, (u) => !!u.examCoordinator), i('assistant', 'AI assistant', 'bot'), i('syllabus', 'Syllabus tracker', 'check'), i('reports', 'Report cards', 'file', 'reports'), i('insights', 'My analytics', 'chart')] },
-    { label: 'People', items: [i('myclass', 'My class', 'home'), i('students', 'My students', 'users'), i('career', 'Career guidance', 'compass'), i('messages', 'Parent messages', 'chat')] },
+    { label: 'People', items: [i('myclass', 'My class', 'home'), i('students', 'My students', 'users'), i('career', 'Career guidance', 'compass'), i('messages', 'Parent messages', 'chat'), i('busroutes', 'Bus routes', 'bus')] },
   ],
   parent: [
     { items: [i('home', 'My children', 'home'), i('messages', 'WhatsApp updates', 'chat'), i('connect', 'Meetings and requests', 'calendar'), i('timetable', 'Timetable', 'grid'), i('exams', 'Exams and hall tickets', 'pen'), i('reports', 'Report cards', 'file', 'reports'), i('fees', 'Fees', 'rupee'), i('bus', 'School bus', 'bus'), i('future', 'Future pathways', 'compass'), i('privacy', 'Data and photos', 'shield')] },
   ],
   student: [
-    { items: [i('home', 'Today', 'home'), i('homework', 'Homework', 'book'), i('books', 'My books', 'book'), i('timetable', 'Timetable', 'grid'), i('tests', 'Online tests', 'pen'), i('exams', 'Exams and hall ticket', 'calendar'), i('reports', 'Report cards', 'file', 'reports'), i('practice', 'Practice', 'layers'), i('doubts', 'Ask a doubt', 'bot'), i('progress', 'My progress', 'chart'), i('future', 'My future', 'compass')] },
+    { items: [i('home', 'Today', 'home'), i('homework', 'Homework', 'book'), i('books', 'My books', 'book'), i('timetable', 'Timetable', 'grid'), i('tests', 'Online tests', 'pen'), i('exams', 'Exams and hall ticket', 'calendar'), i('reports', 'Report cards', 'file', 'reports'), i('practice', 'Practice', 'layers'), i('doubts', 'Ask a doubt', 'bot'), i('progress', 'My progress', 'chart'), i('future', 'My future', 'compass'), i('bus', 'School bus', 'bus')] },
+  ],
+  driver: [
+    { items: [i('home', 'Bus trip', 'bus')] },
   ],
   enticra_admin: [
     { items: [i('home', 'Schools', 'building')] },
@@ -68,7 +74,8 @@ function getTheme(): 'light' | 'dark' {
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [booting, setBooting] = useState(true);
-  const [route, setRoute] = useState<Route>({ page: 'home' });
+  // A bus alert opens /?page=bus.
+  const [route, setRoute] = useState<Route>(() => { const p = new URLSearchParams(window.location.search).get('page'); return { page: p === 'bus' ? 'bus' : 'home' }; });
   const [toasts, setToasts] = useState<{ id: number; text: string; kind: 'ok' | 'err' }[]>([]);
   const [tick, setTick] = useState(0);
   const [menu, setMenu] = useState(false);
@@ -91,7 +98,7 @@ export function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'err' ? 6000 : 4200);
   }, []);
 
-  const signIn = (s: Session) => { store.set(TOKEN_KEY, s.token); setSession(s); setRoute({ page: 'home' }); };
+  const signIn = (s: Session) => { store.set(TOKEN_KEY, s.token); setSession(s); setRoute((r) => (r.page === 'bus' ? r : { page: 'home' })); };
   const signOut = async () => { if (session) await backend.logout(session.token); store.del(TOKEN_KEY); setSession(null); applySchoolTheme(null); };
 
   const ctx = useMemo<Ctx | null>(() => session && ({
@@ -122,7 +129,7 @@ export function App() {
             {school ? <Crest school={school} /> : <span className="crest" style={{ background: '#E26527', color: '#041416' }}>e</span>}
             <div style={{ minWidth: 0 }}>
               <div className="name">{school?.shortName ?? 'Enticra School'}</div>
-              <div className="sub">{school ? `${school.settings.board} · ${user.role === 'parent' ? 'Parent' : user.role === 'student' ? 'Student' : user.title ?? user.role}` : 'Platform admin'}</div>
+              <div className="sub">{school ? `${school.settings.board} · ${user.role === 'parent' ? 'Parent' : user.role === 'student' ? 'Student' : user.role === 'driver' ? 'Bus driver' : user.title ?? user.role}` : 'Platform admin'}</div>
             </div>
           </div>
           <nav className="nav">
@@ -166,6 +173,7 @@ export function App() {
 
 function renderPage(role: Role, r: Route) {
   if (role === 'enticra_admin') return <Admin />;
+  if (role === 'driver') return <DriverTrip />;
   if (role === 'parent') {
     switch (r.page) {
       case 'messages': return <Messages />;
@@ -192,6 +200,7 @@ function renderPage(role: Role, r: Route) {
       case 'doubts': return <Doubts />;
       case 'progress': return <StudentProgress />;
       case 'future': return <MyFuture />;
+      case 'bus': return <ParentBus />;
       default: return <StudentHome />;
     }
   }
@@ -226,7 +235,8 @@ function renderPage(role: Role, r: Route) {
     case 'broadcast': return <Broadcast />;
     case 'fees': return <Fees />;
     case 'admissions': return <Admissions />;
-    case 'transport': return <Transport />;
+    case 'transport': return role === 'principal' ? <Transport /> : <Dashboard />;
+    case 'busroutes': return <><PageHead eyebrow="School bus" title="Bus routes" lede="Which bus goes on which route today, with stops and pickup times." /><AllRoutes /></>;
     case 'staff': return <Staff />;
     case 'campus': return <Campus />;
     case 'alumni': return <Alumni />;
