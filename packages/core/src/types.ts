@@ -1,7 +1,8 @@
 // Domain model for Enticra School. Every tenant-owned record carries schoolId,
 // and every service call checks it against the signed-in user (see portal.ts).
 
-export type Role = 'enticra_admin' | 'principal' | 'teacher' | 'parent' | 'student';
+/** driver: a school bus driver. Signs in only to start and end bus trips and send the bus location. */
+export type Role = 'enticra_admin' | 'principal' | 'teacher' | 'parent' | 'student' | 'driver';
 export type Lang = 'en' | 'ta';
 export type ModuleKey = 'attendance' | 'homework' | 'exams' | 'aiGrading' | 'profiles' | 'reports';
 export type NotifyKey = 'arrived' | 'absent' | 'late' | 'homework' | 'marks' | 'report';
@@ -358,6 +359,86 @@ export interface Book {
   addedBy: string; addedAt: string;
 }
 
+// ---------------------------------------------------------------- school bus tracking
+
+/** A place the bus stops. The last stop of a route is usually the school itself. */
+export interface BusStop {
+  id: string;
+  name: string;
+  /** Map position. A stop without one is shown in the list but gets no arrival time. */
+  lat: number | null;
+  lng: number | null;
+  /** Planned morning pickup time, HH:MM. */
+  time: string;
+  /** Students picked up and dropped here. A student belongs to at most one stop in the school. */
+  studentIds: string[];
+}
+
+export interface Bus {
+  id: string; schoolId: string;
+  /** Number plate, e.g. "TN 38 AB 1234". */
+  plate: string;
+  /** What parents call it, e.g. "Bus 5". */
+  name: string;
+  seats: number;
+  attendant?: string;
+  createdAt: string;
+}
+
+export interface BusRoute {
+  id: string; schoolId: string;
+  name: string;
+  busId: string | null;
+  /** The main driver and the backup driver named in advance (users with role driver). */
+  driverId: string | null;
+  backupDriverId: string | null;
+  /** In morning order: first pickup first, school last. The afternoon run goes the other way. */
+  stops: BusStop[];
+  createdAt: string;
+}
+
+/** One GPS reading from the driver's phone. */
+export interface BusFix { lat: number; lng: number; at: string; accuracy?: number; speed?: number }
+
+/** One run of a route: started and ended by the driver (or ended automatically after the last stop). */
+export interface BusTrip {
+  id: string; schoolId: string; routeId: string;
+  busId: string | null;
+  driverId: string;
+  date: string;
+  /** to_school: morning, stops in route order. from_school: afternoon, in reverse. */
+  direction: 'to_school' | 'from_school';
+  startedAt: string;
+  endedAt?: string;
+  endedBy?: 'driver' | 'auto' | 'office';
+  /** stopId -> when the bus reached or passed it. */
+  crossed: Record<string, string>;
+  last?: BusFix;
+  /** Stops whose parents were already told the bus is about 5 minutes away. */
+  nearSent?: string[];
+}
+
+/** A change to one day's run of a route: another bus, another driver, or both. Parents of that route see it. */
+export interface BusChange {
+  id: string; schoolId: string; routeId: string;
+  date: string;
+  /** Set when the bus changes; fromBusId is the bus parents expect. */
+  busId?: string | null; fromBusId?: string | null;
+  driverId?: string | null; fromDriverId?: string | null;
+  /** The office's own words, e.g. "Bus 5 broke down. Bus 7 covers Route 4 today." */
+  note: string;
+  by: string; at: string;
+  cancelledAt?: string;
+}
+
+/** A browser that agreed to get bus alerts (Web Push). Kept per signed-in user. */
+export interface PushSubscriptionRecord {
+  id: string; schoolId: string | null; userId: string;
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  createdAt: string;
+}
+
 export interface Db {
   schools: School[];
   users: User[];
@@ -378,6 +459,11 @@ export interface Db {
   onlineAttempts: OnlineAttempt[];
   pastPapers: PastPaper[];
   books: Book[];
+  buses: Bus[];
+  busRoutes: BusRoute[];
+  busTrips: BusTrip[];
+  busChanges: BusChange[];
+  pushSubs: PushSubscriptionRecord[];
   exams: Exam[];
   marks: MarkSheet[];
   scripts: AnswerScript[];

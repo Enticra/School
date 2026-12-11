@@ -1,4 +1,4 @@
-import { Portal, PortalError, createSeed, mockGrader, SEED_VERSION, type Db, type Grader, type Portal as PortalT, type RpcMethod, type School, type Student, type User } from '@enticra/core';
+import { Portal, PortalError, createSeed, mockGrader, rpcAllowed, SEED_VERSION, type Db, type Grader, type Portal as PortalT, type RpcMethod, type School, type Student, type User } from '@enticra/core';
 
 declare const __DEMO__: boolean;
 export const DEMO = __DEMO__;
@@ -10,7 +10,13 @@ export type Result<M extends RpcMethod> = Awaited<ReturnType<P[M]>>;
 
 export interface Session { token: string; user: User; school: School | null; children: Student[] }
 export interface DemoAccount { phone: string; name: string; role: User['role']; school: string }
-export interface Config { devMode: boolean; grader: 'mock' | 'claude'; demoAccounts: DemoAccount[] }
+export interface Config {
+  devMode: boolean; grader: 'mock' | 'claude'; demoAccounts: DemoAccount[];
+  /** Google Maps browser key for the bus map; null draws a plain map. */
+  mapsKey?: string | null; mapId?: string | null;
+  /** Public key for bus alerts (Web Push); null when alerts are off. */
+  pushKey?: string | null;
+}
 
 export interface Backend {
   config(): Promise<Config>;
@@ -154,6 +160,7 @@ function makeLocal(): Backend {
       return proxy(async (method, args) => {
         const user = userFor(token);
         if (!user) throw new ApiError(401, 'Please sign in again.');
+        if (!rpcAllowed(user.role, method)) throw new ApiError(403, 'Your role cannot do this.');
         try {
           const fn = (portal as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
           // Structured clone keeps the UI from mutating the in-memory database by accident.
@@ -169,6 +176,13 @@ function makeLocal(): Backend {
 }
 
 export const backend: Backend = DEMO ? makeLocal() : httpBackend;
+
+let configOnce: Promise<Config> | null = null;
+/** Server settings the pages need (map key, alerts key). Asked once; asked again if it failed. */
+export function appConfig(): Promise<Config> {
+  configOnce ??= backend.config().catch((e) => { configOnce = null; throw e; });
+  return configOnce;
+}
 
 // ---------------------------------------------------------------- live WhatsApp for pitch demos (server only)
 

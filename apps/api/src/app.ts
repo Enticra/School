@@ -1,11 +1,22 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Portal, PortalError, RPC_METHODS, textSplitter, type Db, type FileStore, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type ScriptSplitter, type User } from '@enticra/core';
+import { Portal, PortalError, rpcAllowed, textSplitter, type Db, type FileStore, type Grader, type OutboundMessage, type PaperReader, type ScriptPage, type ScriptSplitter, type User } from '@enticra/core';
 import { PageError, prepareClassPdf, preparePages } from './pages';
 import { preparePaperFiles } from './paperReader';
 import { DeliveryError, OtpAuth } from './auth';
 import { WhatsAppLive, type WhatsAppConfig } from './whatsapp';
+import { createPushSender, type PushConfig } from './push';
+
+/** The site's normal rules: only our own scripts, styles, pictures and server. */
+export const SITE_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+/**
+ * Only for /map.html, the Google Map shown inside the bus pages. Google's map script needs these
+ * Google addresses (developers.google.com/maps/documentation/javascript/content-security-policy).
+ * Keeping the map in its own small page means the rest of the site keeps the strict rules above.
+ * The same rules are in vercel.json; change both together.
+ */
+export const MAP_CSP = "default-src 'self'; script-src 'self' 'unsafe-eval' https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com https://*.googleusercontent.com blob:; img-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com data:; connect-src 'self' https://*.googleapis.com https://*.google.com https://*.gstatic.com data: blob:; frame-src https://*.google.com; font-src https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; worker-src blob:; frame-ancestors 'self'; base-uri 'self'; object-src 'none'";
 
 export interface AppOptions {
   db: Db;
@@ -28,6 +39,12 @@ export interface AppOptions {
   otpDelivery?: string;
   /** Real WhatsApp for pitch demos: messages for registered sample parents go to real phones. */
   whatsApp?: { config: WhatsAppConfig; routesFile?: string; fetchFn?: typeof fetch };
+  /** Google Maps browser key (GOOGLE_MAPS_KEY) and optional Map ID, for the bus map. Without a key the bus pages draw a plain map. */
+  maps?: { key: string; mapId?: string };
+  /** Phone alerts for the school bus (PUSH_PUBLIC_KEY, PUSH_PRIVATE_KEY). */
+  push?: PushConfig;
+  /** Replaces the real Web Push delivery (tests). */
+  pushSend?: Parameters<typeof createPushSender>[2];
 }
 
 type AuthedRequest = Request & { user?: User; token?: string };
@@ -35,18 +52,22 @@ type AuthedRequest = Request & { user?: User; token?: string };
 export function createApp(opts: AppOptions) {
   let live: WhatsAppLive | null = null;
   const onMessage = async (m: OutboundMessage) => { await opts.sendWhatsApp?.(m); await live?.handle(m); };
-  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, splitter: opts.splitter ?? textSplitter, preparePdf: prepareClassPdf, onChange: opts.save, onMessage, files: opts.files });
+  let portalRef: Portal | null = null;
+  const onPush = opts.push ? createPushSender(opts.push, () => portalRef!, opts.pushSend) : undefined;
+  const portal = new Portal(opts.db, { grader: opts.grader, paperReader: opts.paperReader, splitter: opts.splitter ?? textSplitter, preparePdf: prepareClassPdf, onChange: opts.save, onMessage, files: opts.files, onPush });
+  portalRef = portal;
   if (opts.whatsApp) live = new WhatsAppLive(opts.whatsApp.config, portal, opts.whatsApp.routesFile, opts.whatsApp.fetchFn);
   const auth = new OtpAuth(opts.devMode, opts.sendOtp ?? (() => {}));
   const app = express();
   app.disable('x-powered-by');
   // Keep the raw body so WhatsApp webhook signatures can be checked.
   app.use(express.json({ limit: '80mb', verify: (req, _res, buf) => { (req as Request & { rawBody?: Buffer }).rawBody = buf; } }));
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const map = req.path === '/map.html';
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'");
+    res.setHeader('Referrer-Policy', map ? 'strict-origin-when-cross-origin' : 'same-origin');
+    res.setHeader('X-Frame-Options', map ? 'SAMEORIGIN' : 'DENY');
+    res.setHeader('Content-Security-Policy', map ? MAP_CSP : SITE_CSP);
     next();
   });
 
@@ -58,6 +79,9 @@ export function createApp(opts: AppOptions) {
     res.json({
       devMode: opts.devMode,
       grader: portal.grader.name,
+      mapsKey: opts.maps?.key ?? null,
+      mapId: opts.maps?.mapId ?? null,
+      pushKey: opts.push?.publicKey ?? null,
       demoAccounts: opts.devMode ? opts.db.users.filter((u) => u.listed !== false && !u.removedAt).map((u) => ({ phone: u.phone, name: u.name, role: u.role, school: opts.db.schools.find((s) => s.id === u.schoolId)?.shortName ?? 'Enticra' })) : [],
     });
   });
@@ -94,10 +118,13 @@ export function createApp(opts: AppOptions) {
 
   app.post('/api/auth/logout', requireUser, (req: AuthedRequest, res) => { auth.revoke(req.token!); res.json({ ok: true }); });
 
-  const allowed = new Set<string>(RPC_METHODS);
   app.post('/api/rpc/:method', requireUser, async (req: AuthedRequest, res) => {
     const method = String(req.params.method);
-    if (!allowed.has(method)) return void res.status(404).json({ error: 'Unknown action.' });
+    if (!rpcAllowed(req.user!.role, method)) {
+      // A known method refused for this role (a driver asking for anything but bus trips) is a 403.
+      const known = rpcAllowed('principal', method);
+      return void res.status(known ? 403 : 404).json({ error: known ? 'Your role cannot do this.' : 'Unknown action.' });
+    }
     const args = Array.isArray(req.body?.args) ? req.body.args : [];
     try {
       if (method === 'gradeScripts') {

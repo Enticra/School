@@ -1,5 +1,5 @@
 import type {
-  Activity, AnswerScript, AttendanceMark, AttendanceRecord, Book, ClassRoom, Db, Exam, ExamHall, ExamPaper, ExamPlan, ExamSeat, ExamTiming, Homework, HomeworkSubmission, MarkSheet, NotifyKey, OnlineAttempt, OnlineTest,
+  Activity, AnswerScript, AttendanceMark, AttendanceRecord, Book, Bus, BusChange, BusFix, BusRoute, BusStop, BusTrip, ClassRoom, Db, Exam, ExamHall, ExamPaper, ExamPlan, ExamSeat, ExamTiming, Homework, HomeworkSubmission, MarkSheet, NotifyKey, OnlineAttempt, OnlineTest,
   LeaveKind, OutboundMessage, PastPaper, PastQuestion, Question, ResponseGrade, Role, School, SchoolBranding, SchoolSettings, ScriptPage, StaffLeave, StaffMark, Student, User,
 } from './types';
 import { autoAcceptable, examMax, missingAnswerKeys, mockGrader, reconcileSimilar, scriptTotal, splitScripts, type Grader, type RosterEntry, type ScriptSplitter, type SplitGroup } from './grading';
@@ -8,6 +8,7 @@ import { allocateSeats, groupSittings } from './seating';
 import { pickQuestions } from './questions';
 import { PAST_PAPER_GRADES, PAST_SESSIONS, boardOf, cleanPastQuestions, mockPaperReader, rankImportant, type PaperReader } from './pastPapers';
 import { defaultSettings } from './seed';
+import { ABANDON_HOURS, NEAR_MINUTES, STALE_SECONDS, ageSeconds, crossStops, etas, tripStops, validFix } from './transport';
 import { addDays, classLabel, examTimingFor, clone, hhmm, inWindow, isoDate, localDates, pct, round1, uid, academicYear } from './util';
 
 export class PortalError extends Error {
@@ -29,6 +30,8 @@ export interface PortalOptions {
   preparePdf?: (dataUrl: string) => Promise<ScriptPage[]>;
   /** Where uploaded book PDFs are kept. The server uses a database table; the default keeps them in memory. */
   files?: FileStore;
+  /** Sends a phone alert (Web Push) to these users' browsers. Bus alerts only. */
+  onPush?: (userIds: string[], msg: { title: string; body: string; tag: string; url: string }) => void | Promise<void>;
 }
 
 /** A whole-class PDF being split into scripts in the background. Kept in memory only. */
@@ -114,6 +117,11 @@ export class Portal {
     // A paper still "reading" when the server started was cut off by a restart.
     for (const p of this.db.pastPapers) if (p.status === 'reading') Object.assign(p, { status: 'failed', error: 'Reading stopped because the server restarted. Delete it and upload it again.' });
     this.db.books ??= [];
+    this.db.buses ??= [];
+    this.db.busRoutes ??= [];
+    this.db.busTrips ??= [];
+    this.db.busChanges ??= [];
+    this.db.pushSubs ??= [];
     this.files = opts.files ?? memoryFileStore();
   }
 
@@ -2715,6 +2723,519 @@ export class Portal {
     const school = this.school(actor);
     return this.db.users.filter((u) => u.schoolId === school.id && !u.removedAt && u.role !== 'parent' && u.role !== 'student');
   }
+
+  // ---------------------------------------------------------------- school bus tracking
+  //
+  // The principal sets up buses, routes, stops and drivers. A driver signs in with their mobile,
+  // taps Start Trip, and their phone sends its location every few seconds. Parents see their own
+  // child's bus only: where it is, which stops it has crossed, and when it reaches their stop.
+
+  /** Positions persist at most this often; between saves the newest one lives in memory. */
+  private static readonly SAVE_FIX_MS = 30_000;
+  private lastFixSave = new Map<string, number>();
+
+  private busById(schoolId: string, id: string | null | undefined): Bus | undefined { return id ? this.db.buses.find((b) => b.id === id && b.schoolId === schoolId) : undefined; }
+  private driversOf(schoolId: string) { return this.db.users.filter((u) => u.schoolId === schoolId && u.role === 'driver' && !u.removedAt); }
+  private driverName(id: string | null | undefined) { return id ? this.userById(id)?.name ?? '' : ''; }
+  private routeFor(schoolId: string, routeId: string): BusRoute {
+    const r = this.db.busRoutes.find((x) => x.id === routeId && x.schoolId === schoolId);
+    if (!r) throw new PortalError(404, 'Route not found.');
+    return r;
+  }
+  private busLabel(b: Bus | undefined) { return b ? `${b.name} (${b.plate})` : 'No bus'; }
+
+  /** The latest change still in force for this route on this date. */
+  private changeFor(routeId: string, date: string): BusChange | undefined {
+    return [...this.db.busChanges].reverse().find((c) => c.routeId === routeId && c.date === date && !c.cancelledAt);
+  }
+  /** The bus and driver a route runs with on a date, after any change the office made. */
+  private runFor(route: BusRoute, date: string) {
+    const ch = this.changeFor(route.id, date);
+    return {
+      busId: ch && ch.busId !== undefined ? ch.busId : route.busId,
+      driverId: ch && ch.driverId !== undefined ? ch.driverId : route.driverId,
+      change: ch,
+    };
+  }
+
+  /** The trip running on a route now. A trip left open for hours with no location is closed here. */
+  private activeTrip(routeId: string): BusTrip | undefined {
+    const now = this.now();
+    for (const t of this.db.busTrips) {
+      if (t.routeId !== routeId || t.endedAt) continue;
+      const since = new Date(t.last?.at ?? t.startedAt).getTime();
+      if (now.getTime() - since > ABANDON_HOURS * 3600_000) { t.endedAt = new Date(since).toISOString(); t.endedBy = 'auto'; this.changed(); continue; }
+      return t;
+    }
+    return undefined;
+  }
+
+  /** What anyone may see about a trip: where the bus is, stops crossed, next stop, arrival times. */
+  private tripView(route: BusRoute, trip: BusTrip) {
+    const stops = tripStops(route, trip.direction);
+    const eta = new Map(etas(stops, trip.crossed, trip.endedAt ? undefined : trip.last).map((e) => [e.stopId, e.minutes]));
+    const next = trip.endedAt ? undefined : stops.find((s) => !trip.crossed[s.id]);
+    const age = ageSeconds(trip.last, this.now());
+    return {
+      id: trip.id, direction: trip.direction, date: trip.date, startedAt: trip.startedAt, endedAt: trip.endedAt ?? null, endedBy: trip.endedBy ?? null,
+      bus: this.busLabel(this.busById(trip.schoolId, trip.busId)), driver: this.driverName(trip.driverId),
+      position: trip.last ? { lat: trip.last.lat, lng: trip.last.lng, at: trip.last.at, accuracy: trip.last.accuracy ?? null } : null,
+      /** True once the newest location is over a minute old: show "Last updated at". */
+      stale: !trip.endedAt && age > STALE_SECONDS,
+      nextStopId: next?.id ?? null,
+      stops: stops.map((s) => ({ id: s.id, name: s.name, time: s.time, lat: s.lat, lng: s.lng, crossedAt: trip.crossed[s.id] ?? null, etaMinutes: eta.get(s.id) ?? null })),
+    };
+  }
+
+  private changeView(c: BusChange, schoolId: string) {
+    const route = this.db.busRoutes.find((r) => r.id === c.routeId);
+    const lines: string[] = [];
+    if (c.busId !== undefined) lines.push(`Bus: ${this.busLabel(this.busById(schoolId, c.fromBusId))} → ${this.busLabel(this.busById(schoolId, c.busId))}`);
+    if (c.driverId !== undefined) lines.push(`Driver: ${this.driverName(c.fromDriverId) || 'none'} → ${this.driverName(c.driverId) || 'none'}`);
+    return { id: c.id, routeId: c.routeId, routeName: route?.name ?? '', date: c.date, note: c.note, lines, at: c.at, by: this.driverName(c.by) || this.userById(c.by)?.name || '' };
+  }
+
+  /** Parents of the students who use these stops (the only people told about a route's changes). */
+  private parentsAt(stops: BusStop[]): User[] {
+    const kids = new Set(stops.flatMap((s) => s.studentIds));
+    return this.db.users.filter((u) => u.role === 'parent' && !u.removedAt && u.studentIds?.some((id) => kids.has(id)));
+  }
+
+  private push(users: User[], msg: { title: string; body: string; tag: string }) {
+    const ids = [...new Set(users.map((u) => u.id))];
+    if (ids.length) void this.opts.onPush?.(ids, { ...msg, url: '/?page=bus' });
+  }
+
+  // ---- office: set up
+
+  transportSetup(actor: User) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const students = new Map(this.db.students.filter((s) => s.schoolId === school.id).map((s) => [s.id, s]));
+    const label = (id: string) => { const s = students.get(id); const c = s && this.db.classes.find((x) => x.id === s.classId); return s ? { id, name: s.name, classLabel: c ? classLabel(c) : '' } : null; };
+    return {
+      buses: this.db.buses.filter((b) => b.schoolId === school.id),
+      drivers: this.driversOf(school.id).map((d) => ({ id: d.id, name: d.name, phone: d.phone })),
+      routes: this.db.busRoutes.filter((r) => r.schoolId === school.id).map((r) => ({
+        ...r,
+        stops: r.stops.map((s) => ({ ...s, students: s.studentIds.map(label).filter((x): x is NonNullable<typeof x> => !!x) })),
+      })),
+    };
+  }
+
+  saveBus(actor: User, input: { id?: string; plate: string; name: string; seats: number; attendant?: string }) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const plate = String(input.plate ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const name = String(input.name ?? '').trim().replace(/\s+/g, ' ');
+    const seats = Math.round(Number(input.seats));
+    if (!/^[A-Z]{2} ?\d{1,2} ?[A-Z]{0,3} ?\d{1,4}$/.test(plate)) throw new PortalError(400, 'Number plate looks wrong. Example: TN 38 AB 1234.');
+    if (!name) throw new PortalError(400, 'Give the bus a name parents know, for example Bus 5.');
+    if (!(seats >= 5 && seats <= 90)) throw new PortalError(400, 'Seats must be between 5 and 90.');
+    const others = this.db.buses.filter((b) => b.schoolId === school.id && b.id !== input.id);
+    if (others.some((b) => b.plate.replace(/ /g, '') === plate.replace(/ /g, ''))) throw new PortalError(409, 'Another bus already has this number plate.');
+    if (others.some((b) => b.name.toLowerCase() === name.toLowerCase())) throw new PortalError(409, `Another bus is already called ${name}.`);
+    const attendant = String(input.attendant ?? '').trim() || undefined;
+    let bus: Bus;
+    if (input.id) {
+      const b = this.busById(school.id, input.id);
+      if (!b) throw new PortalError(404, 'Bus not found.');
+      Object.assign(b, { plate, name, seats, attendant });
+      bus = b;
+    } else {
+      bus = { id: uid('bus'), schoolId: school.id, plate, name, seats, attendant, createdAt: this.now().toISOString() };
+      this.db.buses.push(bus);
+    }
+    this.audit(actor, school.id, input.id ? 'bus.updated' : 'bus.added', `${name} (${plate})`);
+    this.changed();
+    return bus;
+  }
+
+  removeBus(actor: User, busId: string) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const b = this.busById(school.id, busId);
+    if (!b) throw new PortalError(404, 'Bus not found.');
+    const on = this.db.busRoutes.filter((r) => r.schoolId === school.id && r.busId === b.id);
+    if (on.length) throw new PortalError(409, `${b.name} runs ${on.map((r) => r.name).join(', ')}. Put another bus on that route first.`);
+    if (this.db.busTrips.some((t) => t.busId === b.id && !t.endedAt)) throw new PortalError(409, `${b.name} is on a trip right now.`);
+    this.db.buses = this.db.buses.filter((x) => x.id !== b.id);
+    this.audit(actor, school.id, 'bus.removed', `${b.name} (${b.plate})`);
+    this.changed();
+    return { removed: b.name };
+  }
+
+  addDriver(actor: User, input: { name: string; phone: string }) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const name = String(input.name ?? '').trim().replace(/\s+/g, ' ');
+    if (name.length < 3) throw new PortalError(400, 'Enter the driver’s name.');
+    const phone = String(input.phone ?? '').replace(/\D/g, '').slice(-10);
+    if (!/^[6-9]\d{9}$/.test(phone)) throw new PortalError(400, 'Enter the driver’s 10-digit mobile number. They sign in with it.');
+    if (this.userByPhone(phone)) throw new PortalError(409, 'Someone already signs in with this number.');
+    const d: User = { id: uid('u'), schoolId: school.id, role: 'driver', name, phone, title: 'Bus driver', listed: false };
+    this.db.users.push(d);
+    this.audit(actor, school.id, 'driver.added', name);
+    this.changed();
+    return { id: d.id, name: d.name, phone: d.phone };
+  }
+
+  updateDriver(actor: User, driverId: string, input: { name?: string; phone?: string }) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const d = this.driversOf(school.id).find((u) => u.id === driverId);
+    if (!d) throw new PortalError(404, 'Driver not found.');
+    if (input.name !== undefined) { const n = input.name.trim().replace(/\s+/g, ' '); if (n.length < 3) throw new PortalError(400, 'Enter the driver’s name.'); d.name = n; }
+    if (input.phone !== undefined) {
+      const phone = input.phone.replace(/\D/g, '').slice(-10);
+      if (!/^[6-9]\d{9}$/.test(phone)) throw new PortalError(400, 'Enter the driver’s 10-digit mobile number. They sign in with it.');
+      if (phone !== d.phone && this.userByPhone(phone)) throw new PortalError(409, 'Someone already signs in with this number.');
+      d.phone = phone;
+    }
+    this.audit(actor, school.id, 'driver.updated', d.name);
+    this.changed();
+    return { id: d.id, name: d.name, phone: d.phone };
+  }
+
+  /** The driver can no longer sign in. Refused while they are a route's main driver or on a trip. */
+  removeDriver(actor: User, driverId: string) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const d = this.driversOf(school.id).find((u) => u.id === driverId);
+    if (!d) throw new PortalError(404, 'Driver not found.');
+    const main = this.db.busRoutes.filter((r) => r.schoolId === school.id && r.driverId === d.id);
+    if (main.length) throw new PortalError(409, `${d.name} is the main driver of ${main.map((r) => r.name).join(', ')}. Choose another main driver first.`);
+    if (this.db.busTrips.some((t) => t.driverId === d.id && !t.endedAt)) throw new PortalError(409, `${d.name} is on a trip right now.`);
+    for (const r of this.db.busRoutes) if (r.backupDriverId === d.id) r.backupDriverId = null;
+    d.removedAt = this.now().toISOString();
+    this.audit(actor, school.id, 'driver.removed', d.name);
+    this.changed();
+    return { removed: d.name };
+  }
+
+  saveRoute(actor: User, input: { id?: string; name: string; busId: string | null; driverId: string | null; backupDriverId: string | null; stops: { id?: string; name: string; time: string; lat?: number | null; lng?: number | null; studentIds?: string[] }[] }) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const name = String(input.name ?? '').trim().replace(/\s+/g, ' ');
+    if (!name) throw new PortalError(400, 'Give the route a name, for example Route 4.');
+    const others = this.db.busRoutes.filter((r) => r.schoolId === school.id && r.id !== input.id);
+    if (others.some((r) => r.name.toLowerCase() === name.toLowerCase())) throw new PortalError(409, `Another route is already called ${name}.`);
+    if (input.busId && !this.busById(school.id, input.busId)) throw new PortalError(400, 'Choose a bus from this school.');
+    if (input.busId) { const clash = others.find((r) => r.busId === input.busId); if (clash) throw new PortalError(409, `${this.busById(school.id, input.busId)!.name} already runs ${clash.name}.`); }
+    const drivers = new Set(this.driversOf(school.id).map((d) => d.id));
+    if (input.driverId && !drivers.has(input.driverId)) throw new PortalError(400, 'Choose the main driver from your drivers.');
+    if (input.backupDriverId && !drivers.has(input.backupDriverId)) throw new PortalError(400, 'Choose the backup driver from your drivers.');
+    if (input.driverId && input.driverId === input.backupDriverId) throw new PortalError(400, 'The backup driver must be someone else.');
+    const raw = Array.isArray(input.stops) ? input.stops : [];
+    if (raw.length < 2) throw new PortalError(400, 'A route needs at least two stops: a pickup and the school.');
+    if (raw.length > 60) throw new PortalError(400, 'A route can have at most 60 stops.');
+    const old = input.id ? this.routeFor(school.id, input.id) : undefined;
+    const schoolKids = new Set(this.db.students.filter((s) => s.schoolId === school.id).map((s) => s.id));
+    const seen = new Set<string>();
+    const stops: BusStop[] = raw.map((s, i) => {
+      const n = String(s.name ?? '').trim().replace(/\s+/g, ' ');
+      if (!n) throw new PortalError(400, `Stop ${i + 1} needs a name.`);
+      const time = String(s.time ?? '').trim().padStart(5, '0');
+      if (!TIME.test(time)) throw new PortalError(400, `${n}: pickup time must look like 07:20.`);
+      const lat = s.lat === null || s.lat === undefined || (s.lat as unknown) === '' ? null : Number(s.lat);
+      const lng = s.lng === null || s.lng === undefined || (s.lng as unknown) === '' ? null : Number(s.lng);
+      if ((lat === null) !== (lng === null)) throw new PortalError(400, `${n}: give both latitude and longitude, or neither.`);
+      if (lat !== null && (!Number.isFinite(lat) || !Number.isFinite(lng!) || Math.abs(lat) > 90 || Math.abs(lng!) > 180)) throw new PortalError(400, `${n}: the map position looks wrong.`);
+      const ids = [...new Set((s.studentIds ?? []).map(String))];
+      for (const id of ids) {
+        if (!schoolKids.has(id)) throw new PortalError(400, `${n}: a student is not in this school.`);
+        if (seen.has(id)) throw new PortalError(400, `${this.db.students.find((x) => x.id === id)?.name} is at two stops. Keep one.`);
+        seen.add(id);
+      }
+      const id = s.id && old?.stops.some((o) => o.id === s.id) ? s.id : uid('stop');
+      return { id, name: n, time, lat: lat === null ? null : Math.round(lat * 1e6) / 1e6, lng: lng === null ? null : Math.round(lng! * 1e6) / 1e6, studentIds: ids };
+    });
+    // A student has one stop in the school: taking them here removes them from any other route.
+    for (const r of others) for (const s of r.stops) s.studentIds = s.studentIds.filter((id) => !seen.has(id));
+    const fields = { name, busId: input.busId || null, driverId: input.driverId || null, backupDriverId: input.backupDriverId || null, stops };
+    let route: BusRoute;
+    if (old) { Object.assign(old, fields); route = old; }
+    else { route = { id: uid('route'), schoolId: school.id, ...fields, createdAt: this.now().toISOString() }; this.db.busRoutes.push(route); }
+    this.audit(actor, school.id, old ? 'route.updated' : 'route.added', `${name}: ${stops.length} stops, ${seen.size} students`);
+    this.changed();
+    return route;
+  }
+
+  removeRoute(actor: User, routeId: string) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const r = this.routeFor(school.id, routeId);
+    if (this.activeTrip(r.id)) throw new PortalError(409, `${r.name} is running right now. End the trip first.`);
+    this.db.busRoutes = this.db.busRoutes.filter((x) => x.id !== r.id);
+    this.db.busChanges = this.db.busChanges.filter((c) => c.routeId !== r.id || c.date < isoDate(this.now()));
+    this.audit(actor, school.id, 'route.removed', r.name);
+    this.changed();
+    return { removed: r.name };
+  }
+
+  // ---- office: the day's runs
+
+  /** Today's runs for the office: every route with its bus, driver, any change, and the live trip. */
+  transportToday(actor: User) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const today = isoDate(this.now());
+    const tomorrow = isoDate(addDays(this.now(), 1));
+    const routes = this.db.busRoutes.filter((r) => r.schoolId === school.id);
+    return {
+      date: today,
+      routes: routes.map((r) => {
+        const run = this.runFor(r, today);
+        const trip = this.activeTrip(r.id) ?? [...this.db.busTrips].reverse().find((t) => t.routeId === r.id && t.date === today);
+        return {
+          id: r.id, name: r.name, students: r.stops.reduce((n, s) => n + s.studentIds.length, 0),
+          bus: this.busLabel(this.busById(school.id, run.busId)), busId: run.busId ?? null,
+          driver: this.driverName(run.driverId), driverId: run.driverId ?? null,
+          mainDriverId: r.driverId, backupDriverId: r.backupDriverId, mainBusId: r.busId,
+          trip: trip ? this.tripView(r, trip) : null,
+        };
+      }),
+      changes: this.db.busChanges.filter((c) => c.schoolId === school.id && !c.cancelledAt && (c.date === today || c.date === tomorrow)).map((c) => this.changeView(c, school.id)),
+    };
+  }
+
+  /**
+   * Changes one day's run of a route: a backup driver, another bus, or both (a bus that broke down,
+   * two routes combined). Parents of that route only see the change on their bus page and get an alert.
+   */
+  changeRun(actor: User, input: { routeId: string; date: string; busId?: string | null; driverId?: string | null; note?: string }) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const r = this.routeFor(school.id, input.routeId);
+    const today = isoDate(this.now());
+    const date = String(input.date ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > isoDate(addDays(this.now(), 14))) throw new PortalError(400, 'Choose today or a day in the next two weeks.');
+    const before = this.runFor(r, date);
+    const ch: BusChange = { id: uid('bch'), schoolId: school.id, routeId: r.id, date, note: String(input.note ?? '').trim().slice(0, 300), by: actor.id, at: this.now().toISOString() };
+    if (input.busId !== undefined && (input.busId || null) !== (before.busId ?? null)) {
+      if (input.busId && !this.busById(school.id, input.busId)) throw new PortalError(400, 'Choose a bus from this school.');
+      ch.busId = input.busId || null; ch.fromBusId = before.busId ?? null;
+    }
+    if (input.driverId !== undefined && (input.driverId || null) !== (before.driverId ?? null)) {
+      if (input.driverId && !this.driversOf(school.id).some((d) => d.id === input.driverId)) throw new PortalError(400, 'Choose a driver from your drivers.');
+      ch.driverId = input.driverId || null; ch.fromDriverId = before.driverId ?? null;
+    }
+    if (ch.busId === undefined && ch.driverId === undefined) {
+      if (!ch.note) throw new PortalError(400, 'Nothing changed. Choose another bus or driver, or write a note for parents.');
+    }
+    // Keep earlier changes for the day in force: the new one carries both bus and driver.
+    if (before.change) {
+      if (ch.busId === undefined && before.change.busId !== undefined) { ch.busId = before.change.busId; ch.fromBusId = before.change.fromBusId; }
+      if (ch.driverId === undefined && before.change.driverId !== undefined) { ch.driverId = before.change.driverId; ch.fromDriverId = before.change.fromDriverId; }
+      before.change.cancelledAt = ch.at;
+    }
+    this.db.busChanges.push(ch);
+    const trip = date === today ? this.activeTrip(r.id) : undefined;
+    if (trip && ch.busId !== undefined) trip.busId = ch.busId;
+    const view = this.changeView(ch, school.id);
+    this.audit(actor, school.id, 'route.changed', `${r.name} on ${date}: ${[...view.lines, ch.note].filter(Boolean).join('; ')}`);
+    this.changed();
+    const day = date === today ? 'today' : date === isoDate(addDays(this.now(), 1)) ? 'tomorrow' : date;
+    this.push(this.parentsAt(r.stops), { title: `${r.name}: change for ${day}`, body: [...view.lines, ch.note].filter(Boolean).join('. '), tag: `change-${r.id}-${date}` });
+    return view;
+  }
+
+  /** Takes back a change: the route runs with its usual bus and driver again. */
+  cancelChange(actor: User, changeId: string) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const c = this.db.busChanges.find((x) => x.id === changeId && x.schoolId === school.id && !x.cancelledAt);
+    if (!c) throw new PortalError(404, 'Change not found.');
+    c.cancelledAt = this.now().toISOString();
+    const r = this.routeFor(school.id, c.routeId);
+    this.audit(actor, school.id, 'route.change.cancelled', `${r.name} on ${c.date}`);
+    this.changed();
+    this.push(this.parentsAt(r.stops), { title: `${r.name}: back to normal`, body: `${r.name} runs with ${this.busLabel(this.busById(school.id, r.busId))} and ${this.driverName(r.driverId) || 'its usual driver'} on ${c.date}.`, tag: `change-${r.id}-${c.date}` });
+    return { cancelled: true };
+  }
+
+  /** The office ends a trip the driver forgot to end. */
+  endTripByOffice(actor: User, tripId: string) {
+    this.role(actor, 'principal');
+    const school = this.school(actor);
+    const t = this.db.busTrips.find((x) => x.id === tripId && x.schoolId === school.id);
+    if (!t) throw new PortalError(404, 'Trip not found.');
+    if (!t.endedAt) { t.endedAt = this.now().toISOString(); t.endedBy = 'office'; this.changed(); }
+    return { ended: true };
+  }
+
+  /** Which bus runs which route, with its stops and times. For staff and parents; no student names. */
+  allRoutes(actor: User) {
+    this.role(actor, 'principal', 'teacher', 'parent', 'student');
+    const school = this.school(actor);
+    const today = isoDate(this.now());
+    return this.db.busRoutes.filter((r) => r.schoolId === school.id).map((r) => {
+      const run = this.runFor(r, today);
+      return {
+        id: r.id, name: r.name, bus: this.busLabel(this.busById(school.id, run.busId)), driver: this.driverName(run.driverId),
+        changedToday: !!run.change, running: !!this.activeTrip(r.id),
+        stops: r.stops.map((s) => ({ name: s.name, time: s.time })),
+      };
+    });
+  }
+
+  // ---- parents
+
+  /** For each of the parent's children who use the bus: their route, stop, today's bus and driver, the live trip and notices. */
+  myBus(actor: User) {
+    this.role(actor, 'parent', 'student');
+    const school = this.school(actor);
+    const today = isoDate(this.now());
+    const tomorrow = isoDate(addDays(this.now(), 1));
+    const kids = this.db.students.filter((s) => actor.studentIds?.includes(s.id));
+    return kids.map((kid) => {
+      const route = this.db.busRoutes.find((r) => r.schoolId === school.id && r.stops.some((s) => s.studentIds.includes(kid.id)));
+      if (!route) return { studentId: kid.id, name: kid.name, route: null };
+      const stop = route.stops.find((s) => s.studentIds.includes(kid.id))!;
+      const run = this.runFor(route, today);
+      const trip = this.activeTrip(route.id) ?? [...this.db.busTrips].reverse().find((t) => t.routeId === route.id && t.date === today);
+      return {
+        studentId: kid.id, name: kid.name,
+        route: { id: route.id, name: route.name },
+        stop: { id: stop.id, name: stop.name, time: stop.time, lat: stop.lat, lng: stop.lng },
+        bus: this.busLabel(this.busById(school.id, run.busId)), driver: this.driverName(run.driverId),
+        trip: trip ? this.tripView(route, trip) : null,
+        stops: route.stops.map((s) => ({ id: s.id, name: s.name, time: s.time, lat: s.lat, lng: s.lng })),
+        notices: this.db.busChanges.filter((c) => c.routeId === route.id && !c.cancelledAt && (c.date === today || c.date === tomorrow)).map((c) => this.changeView(c, school.id)),
+      };
+    });
+  }
+
+  // ---- drivers
+
+  /** The routes this driver may run today: as main driver, backup driver, or because the office gave them the day's run. */
+  myRoutes(actor: User) {
+    this.role(actor, 'driver');
+    const school = this.school(actor);
+    const today = isoDate(this.now());
+    const mine = this.db.busRoutes.filter((r) => r.schoolId === school.id && (r.driverId === actor.id || r.backupDriverId === actor.id || this.runFor(r, today).driverId === actor.id));
+    const active = this.db.busTrips.find((t) => t.driverId === actor.id && !t.endedAt && this.activeTrip(t.routeId)?.id === t.id);
+    return {
+      date: today,
+      activeTrip: active ? { routeId: active.routeId, routeName: this.db.busRoutes.find((r) => r.id === active.routeId)?.name ?? '', ...this.tripView(this.db.busRoutes.find((r) => r.id === active.routeId)!, active) } : null,
+      routes: mine.map((r) => {
+        const run = this.runFor(r, today);
+        const running = this.activeTrip(r.id);
+        return {
+          id: r.id, name: r.name, bus: this.busLabel(this.busById(school.id, run.busId)),
+          role: run.driverId === actor.id ? 'today' : r.driverId === actor.id ? 'main' : 'backup',
+          todayDriver: this.driverName(run.driverId), note: run.change?.note ?? '',
+          runningBy: running && running.driverId !== actor.id ? this.driverName(running.driverId) : null,
+          stops: r.stops.length,
+        };
+      }),
+    };
+  }
+
+  startTrip(actor: User, routeId: string, direction: BusTrip['direction']) {
+    this.role(actor, 'driver');
+    const school = this.school(actor);
+    const r = this.routeFor(school.id, routeId);
+    const today = isoDate(this.now());
+    const run = this.runFor(r, today);
+    if (r.driverId !== actor.id && r.backupDriverId !== actor.id && run.driverId !== actor.id) throw new PortalError(403, `You are not a driver of ${r.name}. Ask the school office.`);
+    if (direction !== 'to_school' && direction !== 'from_school') throw new PortalError(400, 'Choose morning or afternoon.');
+    const running = this.activeTrip(r.id);
+    if (running) {
+      if (running.driverId === actor.id) return this.tripView(r, running);
+      throw new PortalError(409, `${this.driverName(running.driverId)} is already running ${r.name}.`);
+    }
+    const mineElsewhere = this.db.busTrips.find((t) => t.driverId === actor.id && !t.endedAt && this.activeTrip(t.routeId)?.id === t.id);
+    if (mineElsewhere) throw new PortalError(409, 'End your other trip first.');
+    if (!r.stops.some((s) => s.lat !== null)) throw new PortalError(409, `${r.name} has no stops on the map yet. Ask the school office to add them.`);
+    const trip: BusTrip = { id: uid('trip'), schoolId: school.id, routeId: r.id, busId: run.busId ?? null, driverId: actor.id, date: today, direction, startedAt: this.now().toISOString(), crossed: {} };
+    this.db.busTrips.push(trip);
+    this.audit(actor, school.id, 'trip.started', `${r.name}, ${direction === 'to_school' ? 'morning' : 'afternoon'}`);
+    this.changed();
+    // Tell parents who is driving when it is not the usual driver.
+    if (actor.id !== r.driverId) this.push(this.parentsAt(r.stops), { title: `${r.name} has started`, body: `${actor.name} is driving ${this.busLabel(this.busById(school.id, trip.busId))} today.`, tag: `trip-${trip.id}` });
+    return this.tripView(r, trip);
+  }
+
+  /**
+   * The driver's phone sends its newest location (or several, oldest first, after a spell without
+   * internet). Marks stops crossed, alerts parents when the bus is about 5 minutes from their stop,
+   * and ends the trip by itself once the last stop is reached.
+   */
+  sendLocation(actor: User, tripId: string, fixes: unknown) {
+    this.role(actor, 'driver');
+    const t = this.db.busTrips.find((x) => x.id === tripId && x.driverId === actor.id && x.schoolId === actor.schoolId);
+    if (!t) throw new PortalError(404, 'Trip not found.');
+    const r = this.db.busRoutes.find((x) => x.id === t.routeId);
+    if (!r) throw new PortalError(404, 'Route not found.');
+    if (t.endedAt) return { ...this.tripView(r, t), ended: true };
+    const now = this.now();
+    const list = (Array.isArray(fixes) ? fixes : [fixes]).slice(-200).map((f) => validFix(f, now)).filter((f): f is BusFix => !!f).sort((a, b) => a.at.localeCompare(b.at));
+    const stops = tripStops(r, t.direction);
+    let crossedNow = 0;
+    for (const f of list) {
+      if (t.last && f.at < t.last.at) continue;
+      crossedNow += crossStops(stops, t.crossed, f).length;
+      t.last = f;
+    }
+    // Five-minute alerts, once a stop, for stops where children get on or off.
+    if (t.last) {
+      const sent = new Set(t.nearSent ?? []);
+      for (const e of etas(stops, t.crossed, t.last)) {
+        if (e.minutes === null || e.minutes > NEAR_MINUTES || sent.has(e.stopId)) continue;
+        const stop = stops.find((s) => s.id === e.stopId)!;
+        sent.add(stop.id);
+        if (!stop.studentIds.length) continue;
+        this.push(this.parentsAt([stop]), { title: `${this.busLabel(this.busById(t.schoolId, t.busId))} is near`, body: `About ${Math.max(1, e.minutes)} minutes from ${stop.name}.`, tag: `near-${t.id}-${stop.id}` });
+      }
+      t.nearSent = [...sent];
+    }
+    if (stops.length && stops.every((s) => t.crossed[s.id])) { t.endedAt = t.last?.at ?? now.toISOString(); t.endedBy = 'auto'; }
+    const last = this.lastFixSave.get(t.id) ?? 0;
+    if (crossedNow || t.endedAt || now.getTime() - last >= Portal.SAVE_FIX_MS) { this.lastFixSave.set(t.id, now.getTime()); this.changed(); }
+    return { ...this.tripView(r, t), ended: !!t.endedAt };
+  }
+
+  endTrip(actor: User, tripId: string) {
+    this.role(actor, 'driver');
+    const t = this.db.busTrips.find((x) => x.id === tripId && x.driverId === actor.id && x.schoolId === actor.schoolId);
+    if (!t) throw new PortalError(404, 'Trip not found.');
+    if (!t.endedAt) {
+      t.endedAt = this.now().toISOString(); t.endedBy = 'driver';
+      this.audit(actor, t.schoolId, 'trip.ended', this.db.busRoutes.find((r) => r.id === t.routeId)?.name ?? '');
+      this.changed();
+    }
+    this.lastFixSave.delete(t.id);
+    return { ended: true };
+  }
+
+  // ---- phone alerts (Web Push)
+
+  /** Remembers this browser for bus alerts. Replaces an earlier record of the same browser. */
+  savePushSubscription(actor: User, sub: { endpoint: string; keys: { p256dh: string; auth: string } }) {
+    const endpoint = String(sub?.endpoint ?? '');
+    if (!/^https:\/\/[^\s]{10,900}$/.test(endpoint) || !sub.keys?.p256dh || !sub.keys?.auth) throw new PortalError(400, 'This browser did not give a usable alert address.');
+    this.db.pushSubs = this.db.pushSubs.filter((s) => s.endpoint !== endpoint);
+    this.db.pushSubs.push({ id: uid('push'), schoolId: actor.schoolId, userId: actor.id, endpoint, keys: { p256dh: String(sub.keys.p256dh).slice(0, 200), auth: String(sub.keys.auth).slice(0, 100) }, createdAt: this.now().toISOString() });
+    // A person keeps at most 5 browsers.
+    const mine = this.db.pushSubs.filter((s) => s.userId === actor.id);
+    if (mine.length > 5) { const drop = new Set(mine.slice(0, mine.length - 5).map((s) => s.id)); this.db.pushSubs = this.db.pushSubs.filter((s) => !drop.has(s.id)); }
+    this.changed();
+    return { saved: true };
+  }
+
+  removePushSubscription(actor: User, endpoint: string) {
+    const before = this.db.pushSubs.length;
+    this.db.pushSubs = this.db.pushSubs.filter((s) => !(s.userId === actor.id && s.endpoint === endpoint));
+    if (this.db.pushSubs.length !== before) this.changed();
+    return { removed: before - this.db.pushSubs.length };
+  }
+
+  /** Browsers to alert for these people (the server's push sender reads this). */
+  pushTargets(userIds: string[]) { const ids = new Set(userIds); return this.db.pushSubs.filter((s) => ids.has(s.userId)); }
+  /** The push service said this browser is gone (unsubscribed or expired). */
+  dropPushEndpoint(endpoint: string) { const n = this.db.pushSubs.length; this.db.pushSubs = this.db.pushSubs.filter((s) => s.endpoint !== endpoint); if (n !== this.db.pushSubs.length) this.changed(); }
+
 }
 
 export type { ResponseGrade, AnswerScript };

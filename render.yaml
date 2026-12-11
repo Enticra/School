@@ -44,3 +44,16 @@ services:
         sync: false
       - key: TWOFACTOR_TEMPLATE
         sync: false
+      # School bus map: a Google Maps JavaScript API browser key, restricted in Google Cloud to the
+      # website address and to the Maps JavaScript API. GOOGLE_MAP_ID is optional. See docs/bus-tracking.md.
+      - key: GOOGLE_MAPS_KEY
+        sync: false
+      - key: GOOGLE_MAP_ID
+        sync: false
+      # School bus phone alerts (Web Push). Make the pair with: npx web-push generate-vapid-keys
+      - key: PUSH_PUBLIC_KEY
+        sync: false
+      - key: PUSH_PRIVATE_KEY
+        sync: false
+      - key: PUSH_CONTACT
+        sync: false

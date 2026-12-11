@@ -240,76 +240,14 @@ export function Admissions() {
   );
 }
 
-// ---------------------------------------------------------------- transport, pickup, visitors, gate
-
-type Stop = { name: string; time: string; students: number };
-type Route = { id: string; name: string; stops: Stop[] };
-type Bus = { no: string; routeId: string; driver: string; driverPhone: string; attendant: string; seats: number };
-const mkStops = (names: string[], start: string, counts: number[]): Stop[] => {
-  const [h, m] = start.split(':').map(Number);
-  return names.map((name, i) => { const t = h * 60 + m + i * 6; return { name, time: `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`, students: counts[i] ?? 0 }; });
-};
-const ROUTES: Route[] = [
-  { id: 'r4', name: 'Route 4', stops: mkStops(['Temple junction', 'Bus stand', 'Market road', 'Water tank', 'Post office', 'Hospital corner', 'Railway gate', 'Park entrance', 'Mill road'], '6:55', [5, 6, 4, 7, 5, 4, 6, 3, 2]) },
-  { id: 'r7', name: 'Route 7', stops: mkStops(['North colony', 'Lake view', 'Bank street', 'Old bridge', 'Weavers street', 'Library', 'Petrol bunk', 'College road', 'Church street', 'Market', 'Ring road'], '6:40', [4, 3, 5, 3, 4, 3, 4, 3, 4, 3, 2]) },
-  { id: 'r2', name: 'Route 2', stops: mkStops(['East gate', 'Police quarters', 'Rice mill', 'Panchayat office', 'New colony', 'Bakery corner', 'Main road'], '7:05', [5, 4, 6, 4, 5, 4, 3]) },
-];
-const BUSES: Bus[] = [
-  { no: 'TN 38 AB 1234', routeId: 'r4', driver: 'Mr. Selvam', driverPhone: '9840011122', attendant: 'Mrs. Kala', seats: 45 },
-  { no: 'TN 38 CD 5678', routeId: 'r7', driver: 'Mr. Anbu', driverPhone: '9840033344', attendant: 'Mrs. Rani', seats: 40 },
-  { no: 'TN 38 EF 9012', routeId: 'r2', driver: 'Mr. Ramesh', driverPhone: '9840055566', attendant: 'Mrs. Devi', seats: 35 },
-];
-const riders = (r?: Route) => (r ? r.stops.reduce((a, x) => a + x.students, 0) : 0);
-const PLATE = /^[A-Z]{2} ?\d{1,2} ?[A-Z]{0,3} ?\d{1,4}$/;
-const PATH = 'M30 200 C 90 160, 120 60, 200 70 S 320 150, 380 110 S 470 40, 540 60';
-
-export function BusMap({ label = 'Route 4' }: { label?: string }) {
-  const [t, setT] = useState(0.35);
-  useEffect(() => { const id = window.setInterval(() => setT((x) => (x >= 0.96 ? 0.1 : x + 0.004)), 120); return () => window.clearInterval(id); }, []);
-  const [pt, setPt] = useState({ x: 0, y: 0 });
-  useEffect(() => { const p = document.getElementById('bus-path') as unknown as SVGPathElement | null; if (p) { const L = p.getTotalLength(); const q = p.getPointAtLength(L * t); setPt({ x: q.x, y: q.y }); } }, [t]);
-  return (
-    <svg viewBox="0 0 570 240" style={{ width: '100%', height: 'auto', background: 'var(--bg-2)', borderRadius: 16 }} role="img" aria-label={`Sample map: ${label} bus position`}>
-      {[40, 100, 160, 220].map((y) => <line key={y} x1="0" x2="570" y1={y} y2={y} stroke="var(--line)" />)}
-      {[80, 200, 320, 440].map((x) => <line key={x} y1="0" y2="240" x1={x} x2={x} stroke="var(--line)" />)}
-      <path id="bus-path" d={PATH} fill="none" stroke="var(--line-2)" strokeWidth="10" strokeLinecap="round" />
-      <path d={PATH} fill="none" stroke="var(--school-accent)" strokeWidth="3" strokeDasharray="2 8" strokeLinecap="round" />
-      {[[30, 200], [128, 96], [200, 70], [300, 128], [380, 110], [540, 60]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="6" fill="var(--sf)" stroke="var(--school)" strokeWidth="2" />)}
-      <text x="540" y="40" textAnchor="middle" fontSize="12" fill="var(--mu)">School</text>
-      <g transform={`translate(${pt.x},${pt.y})`}><circle r="13" fill="var(--school)" /><text y="4" textAnchor="middle" fontSize="11" fill="var(--on-school)" fontWeight="700">{label.replace(/\D/g, '').slice(-2) || 'B'}</text></g>
-    </svg>
-  );
-}
+// ---------------------------------------------------------------- pickup, visitors, gate (bus tracking is in pages/Transport.tsx)
 
 type Gate = { name: string; cls: string; at: string; dir: 'In' | 'Out'; by: string };
-export function Transport() {
+
+/** The pickup-list, visitor-pass and gate check-in tabs of the Transport and gate page (sample screens). */
+export function PickupAndGate({ tab }: { tab: 'pickup' | 'gate' }) {
   const { toast } = useApp();
   const roster = useRoster();
-  const [tab, setTab] = useState<'live' | 'buses' | 'routes' | 'pickup' | 'gate'>('live');
-  const [buses, setBuses] = useDemo<Bus[]>('buses', BUSES);
-  const [routes, setRoutes] = useDemo<Route[]>('routes', ROUTES);
-  const [editBus, setEditBus] = useState<null | { at: number | null }>(null);
-  const [editRoute, setEditRoute] = useState<null | { at: number | null }>(null);
-  const [openRoute, setOpenRoute] = useState(routes[0]?.id ?? '');
-  const [ask, confirmEl] = useConfirm();
-  const routeOf = (id: string) => routes.find((r) => r.id === id);
-  const busOn = (id: string) => buses.find((b) => b.routeId === id);
-  const removeBus = async (i: number) => {
-    const b = buses[i];
-    const r = routeOf(b.routeId);
-    if (!(await ask({ title: `Remove bus ${b.no}?`, body: <>{r ? `${r.name} will have no bus, and its ${riders(r)} students' parents stop getting live bus alerts until you put another bus on it.` : 'It is not on any route.'} You can add it again later.</>, confirm: 'Remove bus', danger: true }))) return;
-    setBuses(buses.filter((_, j) => j !== i));
-    toast(`${b.no} removed.`);
-  };
-  const removeRoute = async (r: Route) => {
-    const b = busOn(r.id);
-    if (b) { toast(`${b.no} runs on ${r.name}. Move the bus to another route first.`, 'err'); return; }
-    if (!(await ask({ title: `Remove ${r.name}?`, body: `Its ${r.stops.length} stops and ${riders(r)} student pickups will be removed.`, confirm: 'Remove route', danger: true }))) return;
-    setRoutes(routes.filter((x) => x.id !== r.id));
-    toast(`${r.name} removed.`);
-  };
-  const live = buses.map((b, i) => ({ b, r: routeOf(b.routeId), status: i % 3 === 2 ? 'Reached school' : `${[6, 14][i % 3]} min away` }));
-  const sel = routeOf(openRoute) ?? routes[0];
   const [gate, setGate] = useDemo<Gate[]>('gate-log', []);
   const [pickupCls, setPickupCls] = useState('10-A');
   const [visitor, setVisitor] = useState({ name: '', purpose: 'Meet class advisor', to: 'Mrs. R. Lakshmi' });
@@ -317,56 +255,6 @@ export function Transport() {
   const scan = () => { const s = roster[(gate.length * 7) % Math.max(1, roster.length)]; if (!s) return; const at = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }); setGate([{ name: s.name, cls: s.classLabel, at, dir: 'In', by: 'ID card QR' }, ...gate]); toast(`${s.name} checked in at ${at}. Parent told on WhatsApp.`); };
   return (
     <>
-      <PageHead eyebrow="Transport and safety" title="Buses, pickups and the gate" lede="Live bus position with a “5 minutes away” alert, routes and stops, authorised pickup lists, visitor passes and gate check-in by ID card QR." />
-      {confirmEl}
-      <BusModal open={!!editBus} bus={editBus?.at != null ? buses[editBus.at] : null} routes={routes} taken={buses.filter((_, j) => j !== editBus?.at).map((b) => b.no)} onClose={() => setEditBus(null)}
-        onSave={(b) => { if (editBus?.at != null) { setBuses(buses.map((x, j) => (j === editBus.at ? b : x))); toast(`${b.no} updated.`); } else { setBuses([...buses, b]); toast(`${b.no} added to ${routeOf(b.routeId)?.name ?? 'no route'}.`); } setEditBus(null); }} />
-      <RouteModal open={!!editRoute} route={editRoute?.at != null ? routes[editRoute.at] : null} names={routes.filter((_, j) => j !== editRoute?.at).map((r) => r.name.toLowerCase())} onClose={() => setEditRoute(null)}
-        onSave={(r) => { if (editRoute?.at != null) { setRoutes(routes.map((x, j) => (j === editRoute.at ? r : x))); toast(`${r.name} updated.`); } else { setRoutes([...routes, r]); toast(`${r.name} added. Put a bus on it from the Buses tab.`); } setOpenRoute(r.id); setEditRoute(null); }} />
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'live', label: 'Live buses' }, { value: 'buses', label: `Buses (${buses.length})` }, { value: 'routes', label: `Routes (${routes.length})` }, { value: 'pickup', label: 'Pickup and visitors' }, { value: 'gate', label: 'Gate check-in' }]} />
-      {tab === 'live' && (
-        <div className="split" style={{ alignItems: 'start' }}>
-          <div className="card stack"><div className="card-head" style={{ margin: 0 }}><h2>{live[0]?.r?.name ?? 'Bus'} · morning run</h2><span className="pill accent"><span className="dot" />Live (sample)</span></div><BusMap label={live[0]?.r?.name} /><span className="dim small">Parents at the next stop got: “The bus is 5 minutes away.”</span></div>
-          <div className="card">{live.length === 0 ? <div className="empty">No buses yet. Add one in the Buses tab.</div> : <div className="list">{live.map(({ b, r, status }) => <div key={b.no}><div className="row between"><b>{r?.name ?? 'No route'}</b><span className={`pill ${status === 'Reached school' ? 'ok' : 'accent'}`}>{r ? status : 'Not running'}</span></div><div className="muted small">{b.no} · {b.driver} · {riders(r)} students</div></div>)}</div>}</div>
-        </div>
-      )}
-      {tab === 'buses' && (
-        <div className="card">
-          <div className="card-head"><h2>Buses</h2><button className="btn sm" onClick={() => setEditBus({ at: null })}><Icon name="plus" size={16} />Add bus</button></div>
-          <Table head={['Bus', 'Route', 'Driver', 'Attendant', 'Seats', 'Students', '']} empty="No buses yet. Add the first one."
-            rows={buses.map((b, i) => { const r = routeOf(b.routeId); const n = riders(r); return [
-              <b key="n" className="num">{b.no}</b>,
-              r ? <button key="r" className="btn sm ghost" onClick={() => { setOpenRoute(r.id); setTab('routes'); }}>{r.name}</button> : <span key="r" className="pill warn">No route</span>,
-              <span key="d">{b.driver}<div className="dim small num">{b.driverPhone}</div></span>,
-              b.attendant || <span key="a" className="dim">–</span>,
-              b.seats,
-              n > b.seats ? <span key="s" className="pill bad">{n} · over by {n - b.seats}</span> : <span key="s">{n}</span>,
-              <span key="x" className="row" style={{ gap: 6, flexWrap: 'nowrap' }}><button className="btn sm ghost" onClick={() => setEditBus({ at: i })}>Edit</button><button className="btn sm ghost" onClick={() => removeBus(i)}>Remove</button></span>,
-            ]; })} />
-        </div>
-      )}
-      {tab === 'routes' && (
-        <div className="split" style={{ alignItems: 'start' }}>
-          <div className="card">
-            <div className="card-head"><h2>Routes</h2><button className="btn sm" onClick={() => setEditRoute({ at: null })}><Icon name="plus" size={16} />Add route</button></div>
-            <Table head={['Route', 'Bus', 'Stops', 'Students', 'First pickup']} empty="No routes yet."
-              rows={routes.map((r) => { const b = busOn(r.id); return [
-                <button key="r" className="btn sm ghost" aria-pressed={sel?.id === r.id} onClick={() => setOpenRoute(r.id)}><b>{r.name}</b></button>,
-                b ? b.no : <span key="b" className="pill warn">No bus</span>, r.stops.length, riders(r), r.stops[0]?.time ?? '–']; })} />
-          </div>
-          {sel && (() => { const b = busOn(sel.id); const n = riders(sel); return (
-            <div className="card stack">
-              <div className="card-head" style={{ margin: 0 }}><h2>{sel.name}</h2><span className="row" style={{ gap: 6 }}><button className="btn sm ghost" onClick={() => setEditRoute({ at: routes.indexOf(sel) })}>Edit stops</button><button className="btn sm ghost" onClick={() => removeRoute(sel)}>Remove</button></span></div>
-              <div className="muted small">{b ? `${b.no} · ${b.driver} (${b.driverPhone})${b.attendant ? ` · attendant ${b.attendant}` : ''}` : 'No bus on this route yet.'}</div>
-              {b && n > b.seats && <div className="pill bad" style={{ alignSelf: 'flex-start' }}>{n} students but only {b.seats} seats</div>}
-              <ol className="list" style={{ margin: 0, paddingLeft: 0, listStyle: 'none' }}>
-                {sel.stops.map((x, i) => <li key={i} className="row between"><span><span className="pill" style={{ marginRight: 8 }}>{i + 1}</span>{x.name}</span><span className="dim small num">{x.time} · {x.students} students</span></li>)}
-                <li className="row between"><span><span className="pill ok" style={{ marginRight: 8 }}>✓</span><b>School</b></span><span className="dim small num">{n} students</span></li>
-              </ol>
-            </div>
-          ); })()}
-        </div>
-      )}
       {tab === 'pickup' && (
         <div className="grid cols-2">
           <div className="card"><div className="card-head"><h3>Authorised pickup</h3><select aria-label="Class" className="input" style={{ width: 'auto' }} value={pickupCls} onChange={(e) => setPickupCls(e.target.value)}>{[...new Set(roster.map((s) => s.classLabel))].map((c) => <option key={c}>{c}</option>)}</select></div><div className="list">{roster.filter((s) => s.classLabel === pickupCls).map((s, i) => <div key={s.id} className="row between"><span><b>{s.name}</b><div className="muted small">{s.guardian.name} ({s.guardian.relation}){i % 2 ? ', Grandfather' : ''}</div></span>{i === 3 ? <span className="pill warn">Bus only</span> : <span className="pill ok">{i % 2 ? 2 : 1} people</span>}</div>)}</div></div>
@@ -392,66 +280,6 @@ export function Transport() {
         </div>
       )}
     </>
-  );
-}
-
-function BusModal({ open, bus, routes, taken, onClose, onSave }: { open: boolean; bus: Bus | null; routes: Route[]; taken: string[]; onClose: () => void; onSave: (b: Bus) => void }) {
-  const blank: Bus = { no: '', routeId: '', driver: '', driverPhone: '', attendant: '', seats: 40 };
-  const [f, setF] = useState<Bus>(bus ?? blank);
-  useEffect(() => { if (open) setF(bus ?? blank); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const no = f.no.trim().toUpperCase().replace(/\s+/g, ' ');
-  const problem = !no ? 'Enter the bus number plate.' : !PLATE.test(no) ? 'Number plate looks wrong. Example: TN 38 AB 1234.' : taken.includes(no) ? 'Another bus already has this number plate.'
-    : !f.driver.trim() ? "Enter the driver's name." : !/^[6-9]\d{9}$/.test(f.driverPhone) ? "Driver's mobile must be 10 digits." : !(f.seats >= 10 && f.seats <= 80) ? 'Seats must be between 10 and 80.' : null;
-  const set = <K extends keyof Bus>(k: K, v: Bus[K]) => setF({ ...f, [k]: v });
-  return (
-    <Modal open={open} onClose={onClose} title={bus ? `Edit bus ${bus.no}` : 'Add a bus'}>
-      <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!problem) onSave({ ...f, no, driver: f.driver.trim(), attendant: f.attendant.trim() }); }}>
-        <div className="grid cols-2" style={{ gap: 12 }}>
-          <div className="field"><label htmlFor="bus-no">Number plate</label><input id="bus-no" className="input" placeholder="TN 38 AB 1234" value={f.no} onChange={(e) => set('no', e.target.value)} /></div>
-          <div className="field"><label htmlFor="bus-seats">Seats</label><input id="bus-seats" type="number" min={10} max={80} className="input" value={f.seats} onChange={(e) => set('seats', Number(e.target.value))} /></div>
-          <div className="field"><label htmlFor="bus-driver">Driver</label><input id="bus-driver" className="input" placeholder="Mr. Kumar" value={f.driver} onChange={(e) => set('driver', e.target.value)} /></div>
-          <div className="field"><label htmlFor="bus-phone">Driver's mobile</label><input id="bus-phone" className="input" inputMode="numeric" maxLength={10} placeholder="10 digits" value={f.driverPhone} onChange={(e) => set('driverPhone', e.target.value.replace(/\D/g, ''))} /></div>
-          <div className="field"><label htmlFor="bus-att">Attendant (optional)</label><input id="bus-att" className="input" value={f.attendant} onChange={(e) => set('attendant', e.target.value)} /></div>
-          <div className="field"><label htmlFor="bus-route">Route</label><select id="bus-route" className="input" value={f.routeId} onChange={(e) => set('routeId', e.target.value)}><option value="">Not on a route yet</option>{routes.map((r) => <option key={r.id} value={r.id}>{r.name} · {r.stops.length} stops, {riders(r)} students</option>)}</select></div>
-        </div>
-        {!problem && f.routeId && riders(routes.find((r) => r.id === f.routeId)) > f.seats && <div className="pill warn" style={{ alignSelf: 'flex-start' }}>{riders(routes.find((r) => r.id === f.routeId))} students on this route but {f.seats} seats</div>}
-        {problem && f.no && <div className="small" style={{ color: 'var(--bad)' }}>{problem}</div>}
-        <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={!!problem}>{bus ? 'Save changes' : 'Add bus'}</button></div>
-      </form>
-    </Modal>
-  );
-}
-
-function RouteModal({ open, route, names, onClose, onSave }: { open: boolean; route: Route | null; names: string[]; onClose: () => void; onSave: (r: Route) => void }) {
-  const blank = (): Route => ({ id: `r${Date.now().toString(36)}`, name: '', stops: [{ name: '', time: '7:00', students: 0 }] });
-  const [f, setF] = useState<Route>(route ?? blank());
-  useEffect(() => { if (open) setF(route ?? blank()); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const setStop = (i: number, p: Partial<Stop>) => setF({ ...f, stops: f.stops.map((x, j) => (j === i ? { ...x, ...p } : x)) });
-  const mins = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
-  const problem = !f.name.trim() ? 'Give the route a name.' : names.includes(f.name.trim().toLowerCase()) ? 'Another route already has this name.'
-    : f.stops.some((x) => !x.name.trim()) ? 'Every stop needs a name.' : f.stops.some((x) => !/^\d{1,2}:\d{2}$/.test(x.time)) ? 'Pickup times look like 7:05.'
-    : f.stops.some((x, i) => i > 0 && mins(x.time) < mins(f.stops[i - 1].time)) ? 'Pickup times must go in order, earliest first.' : null;
-  return (
-    <Modal open={open} onClose={onClose} title={route ? `Edit ${route.name}` : 'Add a route'} wide>
-      <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!problem) onSave({ ...f, name: f.name.trim(), stops: f.stops.map((x) => ({ ...x, name: x.name.trim() })) }); }}>
-        <div className="field"><label htmlFor="rt-name">Route name</label><input id="rt-name" className="input" placeholder="Route 9" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
-        <div className="table-wrap"><table className="table">
-          <thead><tr><th>#</th><th>Stop</th><th>Pickup time</th><th>Students</th><th /></tr></thead>
-          <tbody>{f.stops.map((x, i) => (
-            <tr key={i}>
-              <td className="num">{i + 1}</td>
-              <td><input aria-label={`Stop ${i + 1} name`} className="input" value={x.name} onChange={(e) => setStop(i, { name: e.target.value })} /></td>
-              <td><input aria-label={`Stop ${i + 1} time`} type="time" className="input" value={x.time.padStart(5, '0')} onChange={(e) => setStop(i, { time: e.target.value.replace(/^0(\d)/, '$1') })} /></td>
-              <td><input aria-label={`Stop ${i + 1} students`} type="number" min={0} className="input" style={{ width: 80 }} value={x.students} onChange={(e) => setStop(i, { students: Math.max(0, Number(e.target.value) || 0) })} /></td>
-              <td><button type="button" className="btn sm ghost" disabled={f.stops.length === 1} onClick={() => setF({ ...f, stops: f.stops.filter((_, j) => j !== i) })}>Remove</button></td>
-            </tr>
-          ))}</tbody>
-        </table></div>
-        <div className="row between"><button type="button" className="btn sm ghost" onClick={() => { const last = f.stops[f.stops.length - 1]; const t = mins(last?.time ?? '7:00') + 6; setF({ ...f, stops: [...f.stops, { name: '', time: `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`, students: 0 }] }); }}><Icon name="plus" size={16} />Add stop</button><span className="dim small">{f.stops.length} stops · {riders(f)} students</span></div>
-        {problem && <div className="small" style={{ color: 'var(--bad)' }}>{problem}</div>}
-        <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={!!problem}>{route ? 'Save route' : 'Add route'}</button></div>
-      </form>
-    </Modal>
   );
 }
 
