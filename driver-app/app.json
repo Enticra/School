@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Enticra Driver",
+    "slug": "enticra-driver",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.enticra.driver",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#1B3A6B",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_LOCATION", "WAKE_LOCK"],
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "locationWhenInUsePermission": "Enticra Driver shares the school bus location with parents during a trip.",
+          "locationAlwaysAndWhenInUsePermission": "Enticra Driver keeps sharing the bus location during a trip, even when the screen is locked."
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}

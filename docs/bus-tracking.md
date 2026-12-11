@@ -31,8 +31,9 @@ A student belongs to one stop in the school.
 A web page stops sending location when the phone's screen locks or the driver switches app. The
 driver page keeps the screen awake where the phone allows it, warns when location stopped, and
 parents see "Last updated at" so nobody is misled. For the pilot: phone mounted, charging, screen
-on, page open. The Android driver app (planned) sends location in the background using the same
-`startTrip`, `sendLocation` and `endTrip` calls, so nothing else changes.
+on, page open. The Android driver app in `driver-app/` sends location in the background (screen
+locked, other apps open) using the same `startTrip`, `sendLocation` and `endTrip` calls, so nothing
+else changes. How to build and install it: `driver-app/README.md`.
 
 ## Settings (Render dashboard, Environment)
 
