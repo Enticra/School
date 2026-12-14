@@ -3,7 +3,7 @@
     "name": "Enticra School",
     "slug": "enticra-school",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "runtimeVersion": "exposdk:58.0.0",

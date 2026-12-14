@@ -30,10 +30,10 @@ export function Header({ title, sub, onSignOut }: { title: string; sub: string; 
   return (
     <View style={[s.header, s.rowBetween]}>
       <View style={{ flex: 1 }}>
-        <Text style={s.headerTitle} numberOfLines={1}>{title}</Text>
+        <Text style={s.headerTitle} numberOfLines={1} maxFontSizeMultiplier={1.4}>{title}</Text>
         {!!sub && <Text style={s.headerSub} numberOfLines={1}>{sub}</Text>}
       </View>
-      <Pressable onPress={onSignOut} hitSlop={12}><Text style={{ color: '#9FC3C9', fontSize: 14 }}>Sign out</Text></Pressable>
+      <Pressable onPress={onSignOut} hitSlop={12} style={{ marginLeft: 12 }}><Text style={{ color: '#9FC3C9', fontSize: 14 }} maxFontSizeMultiplier={1.4}>Sign out</Text></Pressable>
     </View>
   );
 }
@@ -91,7 +91,7 @@ function Attendance({ me, classes }: { me: Me; classes: ClassItem[] }) {
 
   return (
     <View style={{ flex: 1 }}>
-      <View style={{ paddingHorizontal: 20, paddingTop: 12 }}>
+      <View style={[s.wrap, { paddingHorizontal: 20, paddingTop: 12 }]}>
         <Chips items={classes.map((c) => ({ id: c.id, label: c.label }))} value={classId} onChange={setClassId} />
         <View style={[s.rowBetween, { marginTop: 10 }]}>
           <Pressable hitSlop={10} onPress={() => setDate(addDays(date, -1))}><Text style={s.link}>‹ Earlier</Text></Pressable>
@@ -100,7 +100,7 @@ function Attendance({ me, classes }: { me: Me; classes: ClassItem[] }) {
         </View>
         {view && (
           <View style={[s.rowBetween, { marginTop: 8 }]}>
-            <Text style={s.small}>{view.record ? `Marked ${new Date(view.record.markedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : 'Not marked yet'} · {counts.P} P · {counts.A} A · {counts.L} late</Text>
+            <Text style={[s.small, { flex: 1, marginRight: 8 }]}>{view.record ? `Marked ${new Date(view.record.markedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : 'Not marked yet'} · {counts.P} P · {counts.A} A · {counts.L} late</Text>
             {canMark && <Pressable onPress={allPresent}><Text style={s.link}>All present</Text></Pressable>}
           </View>
         )}
@@ -110,18 +110,18 @@ function Attendance({ me, classes }: { me: Me; classes: ClassItem[] }) {
         <FlatList
           data={view.students}
           keyExtractor={(st) => st.id}
-          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 16 }}
+          contentContainerStyle={[s.wrap, { paddingHorizontal: 20, paddingBottom: 16 }]}
           refreshControl={<RefreshControl refreshing={false} onRefresh={load} />}
           renderItem={({ item: st }) => (
             <View style={[s.rowBetween, { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.line }]}>
-              <Text style={{ flex: 1, color: C.tx, fontSize: 16 }} numberOfLines={1}><Text style={s.small}>{st.rollNo}. </Text>{st.name}</Text>
-              <View style={[s.row, { gap: 6 }]}>
+              <Text style={{ flex: 1, color: C.tx, fontSize: 16, marginRight: 8 }} numberOfLines={2}><Text style={s.small}>{st.rollNo}. </Text>{st.name}</Text>
+              <View style={[s.row, { gap: 6, flexShrink: 0 }]}>
                 {MARKS.map((b) => {
                   const on = marks[st.id] === b.m;
                   return (
                     <Pressable key={b.m} disabled={!canMark} onPress={() => set(st.id, b.m)} accessibilityLabel={`${st.name} ${b.label}`}
                       style={{ minWidth: 44, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, backgroundColor: on ? b.on : b.bg, opacity: canMark || on ? 1 : 0.5 }}>
-                      <Text style={{ color: on ? '#FFFFFF' : b.on, fontWeight: '700' }}>{b.label}</Text>
+                      <Text style={{ color: on ? '#FFFFFF' : b.on, fontWeight: '700' }} maxFontSizeMultiplier={1.3}>{b.label}</Text>
                     </Pressable>
                   );
                 })}
@@ -132,7 +132,7 @@ function Attendance({ me, classes }: { me: Me; classes: ClassItem[] }) {
       )}
       {view && canMark && (
         <View style={{ paddingHorizontal: 20, paddingBottom: 12, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.bg }}>
-          <Btn style={{ marginTop: 12 }} label={missing ? `Mark ${missing} more student${missing === 1 ? '' : 's'}` : dirty || !view.record ? 'Save attendance' : 'Saved'} onPress={save} busy={saving} disabled={missing > 0 || (!dirty && !!view.record)} />
+          <Btn style={[s.wrap, { marginTop: 12 }]} label={missing ? `Mark ${missing} more student${missing === 1 ? '' : 's'}` : dirty || !view.record ? 'Save attendance' : 'Saved'} onPress={save} busy={saving} disabled={missing > 0 || (!dirty && !!view.record)} />
         </View>
       )}
     </View>
@@ -151,7 +151,7 @@ function HomeworkTab({ classes, mySubjects }: { classes: ClassItem[]; mySubjects
       <Btn style={{ marginTop: 0 }} label="+ New homework" onPress={() => setAdding(true)} />
       {error ? <ErrorBox message={error} onRetry={load} /> : !list ? <Loading /> : list.length === 0 ? <Empty text="No homework set yet." /> : list.slice(0, 40).map((h) => (
         <Card key={h.id}>
-          <View style={s.rowBetween}><Text style={s.small}>{h.classLabel} · {h.subject}</Text><Pill text={`Due ${niceDate(h.dueDate)}`} tone={h.dueDate < today() ? 'plain' : 'amber'} /></View>
+          <View style={s.rowBetween}><Text style={[s.small, { flex: 1 }]} numberOfLines={1}>{h.classLabel} · {h.subject}</Text><Pill text={`Due ${niceDate(h.dueDate)}`} tone={h.dueDate < today() ? 'plain' : 'amber'} /></View>
           <Text style={[s.h2, { marginTop: 6, marginBottom: 2 }]}>{h.title}</Text>
           {!!h.details && <Text style={s.mu} numberOfLines={3}>{h.details}</Text>}
           <Text style={[s.small, { marginTop: 8 }]}>{h.handedIn} of {h.classSize} handed in · {h.teacher}</Text>
@@ -181,7 +181,7 @@ function NewHomework({ classes, mySubjects, onClose }: { classes: ClassItem[]; m
   };
   return (
     <ScrollView contentContainerStyle={s.pad} keyboardShouldPersistTaps="handled">
-      <View style={s.rowBetween}><Text style={s.h1}>New homework</Text><Pressable onPress={() => onClose(false)}><Text style={s.link}>Cancel</Text></Pressable></View>
+      <View style={s.rowBetween}><Text style={[s.h1, { flex: 1 }]}>New homework</Text><Pressable onPress={() => onClose(false)}><Text style={s.link}>Cancel</Text></Pressable></View>
       <Text style={s.label}>Class</Text>
       <Chips items={classes.map((c) => ({ id: c.id, label: c.label }))} value={classId} onChange={pickClass} />
       <Text style={s.label}>Subject</Text>

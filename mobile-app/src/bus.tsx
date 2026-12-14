@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { useKeepAwake } from 'expo-keep-awake';
@@ -30,8 +30,11 @@ function usePoll(fn: () => void, ms: number) {
 type MapStop = { id: string; name: string; lat: number | null; lng: number | null; crossed?: boolean; mine?: boolean };
 
 /** Google Maps on Android, Apple Maps on iPhone: the stops, the route line and the bus. */
-export function BusMap({ stops, bus, height = 300 }: { stops: MapStop[]; bus: { lat: number; lng: number; label: string; stale?: boolean } | null; height?: number }) {
+export function BusMap({ stops, bus, height: wanted = 320 }: { stops: MapStop[]; bus: { lat: number; lng: number; label: string; stale?: boolean } | null; height?: number }) {
   const map = useRef<MapView>(null);
+  // Smaller in landscape on a phone, so the status above it and the stops below it stay in view.
+  const win = useWindowDimensions();
+  const height = Math.max(200, Math.min(wanted, win.height * 0.55));
   const pts = stops.filter((p): p is MapStop & { lat: number; lng: number } => p.lat !== null && p.lng !== null);
   const coords = pts.map((p) => ({ latitude: p.lat, longitude: p.lng }));
   const fitted = useRef(false);
@@ -74,14 +77,14 @@ function StopTimeline({ trip, stops, mineIds }: { trip: Trip | null; stops: BusS
         const dot = st.crossedAt ? C.green : next ? C.or : C.card;
         return (
           <View key={st.id} style={[s.row, { alignItems: 'stretch' }]}>
-            <Text style={[s.small, { width: 62, paddingTop: 10 }]}>{st.crossedAt ? clock(st.crossedAt) : hhmm(st.time)}</Text>
+            <Text style={[s.small, { width: 66, paddingTop: 10 }]} maxFontSizeMultiplier={1.3}>{st.crossedAt ? clock(st.crossedAt) : hhmm(st.time)}</Text>
             <View style={{ width: 22, alignItems: 'center' }}>
               <View style={{ width: 2, flex: 1, backgroundColor: i ? C.line : 'transparent' }} />
               <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: dot, borderWidth: 2, borderColor: st.crossedAt ? C.green : next ? C.or : C.ink }} />
               <View style={{ width: 2, flex: 1, backgroundColor: i < list.length - 1 ? C.line : 'transparent' }} />
             </View>
             <View style={[s.rowBetween, { flex: 1, paddingVertical: 8, paddingLeft: 8 }]}>
-              <Text style={{ color: C.tx, fontSize: 15, fontWeight: mine ? '700' : '400', flex: 1 }} numberOfLines={1}>{st.name}{mine ? '  · your stop' : ''}</Text>
+              <Text style={{ color: C.tx, fontSize: 15, fontWeight: mine ? '700' : '400', flex: 1 }} numberOfLines={2}>{st.name}{mine ? '  · your stop' : ''}</Text>
               {st.crossedAt ? <Text style={s.small}>{trip?.direction === 'from_school' && mine ? 'Dropped' : 'Crossed'}</Text>
                 : next ? <Pill text={st.etaMinutes !== null && st.etaMinutes <= 1 ? 'Arriving' : st.etaMinutes !== null ? `Next · ${st.etaMinutes} min` : 'Next'} tone="amber" />
                 : live && st.etaMinutes !== null ? <Text style={[s.small, { color: C.tx }]}>{st.etaMinutes} min</Text> : null}
@@ -156,7 +159,8 @@ function ChildRoute({ kids }: { kids: Riding[] }) {
         </Card>
       ))}
       <Card>
-        <View style={s.rowBetween}><Text style={[s.h2, { flex: 1 }]} numberOfLines={1}>{c.route.name} · {live ? trip!.bus : c.bus}</Text><TripBadge trip={trip} /></View>
+        <TripBadge trip={trip} />
+        <Text style={[s.h2, { marginTop: 8 }]}>{c.route.name} · {live ? trip!.bus : c.bus}</Text>
         <Text style={{ fontSize: 18, fontWeight: '700', color: C.tx, marginTop: 4 }}>{status}</Text>
         {live && trip!.stale && <Text style={[s.small, { marginTop: 4 }]}>The bus phone has not sent its location since {clock(trip!.position?.at ?? trip!.startedAt)}. It may be in a weak network area.</Text>}
         <BusMap stops={mapStops} bus={busOf(trip)} />
@@ -183,7 +187,7 @@ function AllRoutes() {
     <>
       {data.map((r) => (
         <Card key={r.id}>
-          <View style={s.rowBetween}><Text style={s.h2}>{r.name}</Text>{r.running ? <Pill text="● On the road" tone="green" /> : r.changedToday ? <Pill text="Changed today" tone="amber" /> : null}</View>
+          <View style={s.rowBetween}><Text style={[s.h2, { flex: 1 }]}>{r.name}</Text>{r.running ? <Pill text="● On the road" tone="green" /> : r.changedToday ? <Pill text="Changed today" tone="amber" /> : null}</View>
           <Text style={s.mu}>{r.bus}{r.driver ? ` · ${r.driver}` : ''}</Text>
           <Text style={[s.small, { marginTop: 6 }]}>{r.stops.map((x) => `${x.name} ${hhmm(x.time)}`).join(' → ')}</Text>
         </Card>
@@ -213,7 +217,8 @@ function PrincipalBus() {
       <ScrollView contentContainerStyle={s.pad}>
         <Pressable onPress={() => setOpen(null)}><Text style={s.link}>‹ All routes</Text></Pressable>
         <Card>
-          <View style={s.rowBetween}><Text style={[s.h2, { flex: 1 }]}>{route.name} · {route.trip?.bus ?? route.bus}</Text><TripBadge trip={route.trip} /></View>
+          <TripBadge trip={route.trip} />
+          <Text style={[s.h2, { marginTop: 8 }]}>{route.name} · {route.trip?.bus ?? route.bus}</Text>
           <Text style={s.mu}>Driver: {route.trip?.driver ?? route.driver ?? 'not set'} · {route.students} students</Text>
           {route.trip ? <BusMap stops={route.trip.stops.map((x) => ({ ...x, crossed: !!x.crossedAt }))} bus={busOf(route.trip)} /> : <Text style={[s.mu, { marginTop: 8 }]}>No trip yet today.</Text>}
         </Card>
@@ -231,7 +236,7 @@ function PrincipalBus() {
         return (
           <Pressable key={r.id} onPress={() => setOpen(r.id)}>
             <Card>
-              <View style={s.rowBetween}><Text style={s.h2}>{r.name}</Text><TripBadge trip={t} /></View>
+              <View style={s.rowBetween}><Text style={[s.h2, { flex: 1 }]}>{r.name}</Text><TripBadge trip={t} /></View>
               <Text style={s.mu}>{t?.bus ?? r.bus} · {t?.driver ?? r.driver ?? 'no driver'} · {r.students} students</Text>
               {t && <Text style={[s.small, { marginTop: 6 }]}>{t.endedAt ? `Finished at ${clock(t.endedAt)}` : next ? `Next: ${next.name}${next.etaMinutes !== null ? ` in ${next.etaMinutes} min` : ''}` : 'On the way'} · {t.stops.filter((x) => x.crossedAt).length} of {t.stops.length} stops crossed</Text>}
               <Text style={[s.link, { marginTop: 8 }]}>Open map ›</Text>
@@ -276,7 +281,7 @@ export function DriverHome() {
       {data.routes.length === 0 && <Empty text="No route is given to you today. Ask the school office." />}
       {data.routes.map((r) => (
         <Card key={r.id}>
-          <View style={s.rowBetween}><Text style={s.h2}>{r.name}</Text>{r.role !== 'main' && <Pill text={r.role === 'backup' ? 'Backup driver' : 'Today only'} tone="amber" />}</View>
+          <View style={s.rowBetween}><Text style={[s.h2, { flex: 1 }]}>{r.name}</Text>{r.role !== 'main' && <Pill text={r.role === 'backup' ? 'Backup driver' : 'Today only'} tone="amber" />}</View>
           <Text style={s.mu}>{r.bus} · {r.stops} stops</Text>
           {r.runningBy ? <Text style={[s.small, { marginTop: 6, color: C.amber }]}>Running now by {r.runningBy}.</Text> : (<>
             <Btn label="Start morning trip" kind={morning ? 'primary' : 'ghost'} busy={busy} onPress={() => start(r.id, 'to_school')} style={{ marginTop: 12 }} />
@@ -326,7 +331,7 @@ function DriverTrip({ trip: initial, onEnded }: { trip: Trip & { routeName: stri
   const next = useMemo(() => trip.stops.find((x) => x.id === trip.nextStopId), [trip]);
   return (
     <ScrollView contentContainerStyle={s.pad}>
-      <View style={s.rowBetween}><Text style={s.h1}>{initial.routeName}</Text><Pill text="● Sharing location" tone="green" /></View>
+      <View style={s.rowBetween}><Text style={[s.h1, { flex: 1 }]}>{initial.routeName}</Text><Pill text="● Sharing location" tone="green" /></View>
       <Text style={s.mu}>{trip.direction === 'to_school' ? 'Morning trip' : 'Afternoon trip'} · {trip.bus}</Text>
       <Card style={{ backgroundColor: C.amberBg, borderColor: C.amberBg }}>
         <Text style={{ color: C.amber }}>Keep this app open on screen. If the phone locks or you switch apps, the location stops until you come back.</Text>

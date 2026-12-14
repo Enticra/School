@@ -18,7 +18,7 @@ export function FamilyHome({ me, onSignOut }: { me: Me; onSignOut: () => void })
       <Header title={me.user.name} sub={[parent ? 'Parent' : 'Student', me.school?.shortName].filter(Boolean).join(' · ')} onSignOut={onSignOut} />
       <View style={s.page}>
         {tab === 'bus' ? <ParentBus /> : (<>
-        {kids.length > 1 && <View style={{ paddingHorizontal: 20, paddingTop: 12 }}><Chips items={kids.map((k) => ({ id: k.id, label: k.name.split(' ')[0] }))} value={childId} onChange={setChildId} /></View>}
+        {kids.length > 1 && <View style={[s.wrap, { paddingHorizontal: 20, paddingTop: 12 }]}><Chips items={kids.map((k) => ({ id: k.id, label: k.name.split(' ')[0] }))} value={childId} onChange={setChildId} /></View>}
         {!childId ? <Empty text="No student is linked to this number yet. Please contact the school office." />
           : tab === 'child' ? <ChildView key={childId} id={childId} />
           : tab === 'homework' ? <HomeworkList key={childId} classId={kids.find((k) => k.id === childId)!.classId} />
@@ -54,8 +54,8 @@ function ChildView({ id }: { id: string }) {
       <Text style={[s.mu, { marginTop: 4 }]}>Class {v.classLabel} · Roll {v.student.rollNo}{v.classTeacher ? ` · Class advisor ${v.classTeacher}` : ''}</Text>
       <Card>
         <View style={s.rowBetween}>
-          <Text style={s.h2}>Attendance</Text>
-          {todayMark ? <Pill text={`Today: ${markText[todayMark]}`} tone={markTone[todayMark]} /> : <Pill text="Today: not marked yet" tone="plain" />}
+          <Text style={[s.h2, { flexShrink: 0 }]}>Attendance</Text>
+          {todayMark ? <Pill text={`Today: ${markText[todayMark]}`} tone={markTone[todayMark]} /> : <Pill text="Not marked today" tone="plain" />}
         </View>
         <Text style={{ fontSize: 34, fontWeight: '700', color: a.pct < 75 ? C.red : C.tx }}>{a.pct}%</Text>
         <Text style={s.small}>{a.total} school days · {a.absent.length} absent · {a.late} late</Text>
@@ -70,7 +70,7 @@ function ChildView({ id }: { id: string }) {
               <Text style={{ color: C.tx, fontSize: 15 }} numberOfLines={1}>{r.subject}: {r.name}</Text>
               <Text style={s.small}>{niceDate(r.date)}</Text>
             </View>
-            <Text style={{ color: C.tx, fontWeight: '700', fontSize: 16 }}>{r.total === null ? '–' : `${r.total}/${r.max}`}</Text>
+            <Text style={{ color: C.tx, fontWeight: '700', fontSize: 16 }} maxFontSizeMultiplier={1.4}>{r.total === null ? '–' : `${r.total}/${r.max}`}</Text>
           </View>
         ))}
       </Card>
@@ -99,7 +99,7 @@ function HomeworkList({ classId }: { classId: string }) {
 function HwCard({ h, due }: { h: HomeworkItem; due?: boolean }) {
   return (
     <Card style={{ marginTop: 8 }}>
-      <View style={s.rowBetween}><Text style={s.small}>{h.subject} · {h.teacher}</Text><Pill text={`Due ${h.dueDate === today() ? 'today' : niceDate(h.dueDate)}`} tone={due ? 'amber' : 'plain'} /></View>
+      <View style={s.rowBetween}><Text style={[s.small, { flex: 1 }]} numberOfLines={1}>{h.subject} · {h.teacher}</Text><Pill text={`Due ${h.dueDate === today() ? 'today' : niceDate(h.dueDate)}`} tone={due ? 'amber' : 'plain'} /></View>
       <Text style={[s.h2, { marginTop: 6, marginBottom: 2 }]}>{h.title}</Text>
       {!!h.details && <Text style={s.mu}>{h.details}</Text>}
     </Card>

@@ -1,5 +1,9 @@
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+/** Widest the content gets: on tablets and in landscape it stays a readable column in the middle. */
+export const MAX_WIDTH = 760;
 
 /** Enticra light theme (brand/tokens.css). */
 export const C = {
@@ -13,7 +17,7 @@ export function Btn({ label, onPress, disabled, busy, kind = 'primary', style }:
   return (
     <Pressable accessibilityRole="button" onPress={onPress} disabled={disabled || busy}
       style={({ pressed }) => [s.btn, ghost ? s.btnGhost : null, (disabled || busy) && { opacity: 0.45 }, pressed && { opacity: 0.8 }, style]}>
-      {busy ? <ActivityIndicator color={ghost ? C.ink : C.onOr} /> : <Text style={[s.btnText, ghost && { color: C.ink }]}>{label}</Text>}
+      {busy ? <ActivityIndicator color={ghost ? C.ink : C.onOr} /> : <Text style={[s.btnText, ghost && { color: C.ink }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.4}>{label}</Text>}
     </Pressable>
   );
 }
@@ -35,11 +39,13 @@ export function Empty({ text }: { text: string }) { return <Text style={[s.mu, {
 
 /** Bottom tabs: a row of plain buttons, so the app needs no navigation library. */
 export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: T; label: string }[]; value: T; onChange: (t: T) => void }) {
+  // Sit above the gesture bar / home indicator, and clear rounded corners in landscape.
+  const insets = useSafeAreaInsets();
   return (
-    <View style={s.tabs}>
+    <View style={[s.tabs, { paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
       {tabs.map((t) => (
         <Pressable key={t.id} accessibilityRole="tab" accessibilityState={{ selected: value === t.id }} onPress={() => onChange(t.id)} style={s.tab}>
-          <Text style={[s.tabText, value === t.id && s.tabOn]}>{t.label}</Text>
+          <Text style={[s.tabText, value === t.id && s.tabOn]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} maxFontSizeMultiplier={1.3}>{t.label}</Text>
           {value === t.id && <View style={s.tabBar} />}
         </Pressable>
       ))}
@@ -50,34 +56,35 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
 export function Pill({ text, tone }: { text: string; tone: 'green' | 'red' | 'amber' | 'plain' }) {
   const map = { green: [C.greenBg, C.green], red: [C.redBg, C.red], amber: [C.amberBg, C.amber], plain: [C.tint, C.ink] } as const;
   const [bg, fg] = map[tone];
-  return <View style={[s.pill, { backgroundColor: bg }]}><Text style={{ color: fg, fontSize: 12, fontWeight: '600' }}>{text}</Text></View>;
+  return <View style={[s.pill, { backgroundColor: bg }]}><Text style={{ color: fg, fontSize: 12, fontWeight: '600' }} numberOfLines={1} maxFontSizeMultiplier={1.4}>{text}</Text></View>;
 }
 
 export const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: C.bg },
-  pad: { padding: 20, paddingBottom: 40 },
+  pad: { padding: 20, paddingBottom: 40, width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center' },
+  wrap: { width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center' },
   h1: { fontSize: 26, fontWeight: '700', color: C.tx, letterSpacing: -0.5 },
   h2: { fontSize: 18, fontWeight: '700', color: C.tx, marginBottom: 6 },
   mu: { color: C.mu, fontSize: 15, lineHeight: 21 },
   small: { color: C.dim, fontSize: 13 },
   label: { color: C.mu, fontSize: 14, fontWeight: '600', marginTop: 16, marginBottom: 6 },
   input: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 17, color: C.tx },
-  btn: { backgroundColor: C.or, borderRadius: 999, height: 52, alignItems: 'center', justifyContent: 'center', marginTop: 20, paddingHorizontal: 20 },
+  btn: { backgroundColor: C.or, borderRadius: 999, minHeight: 52, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', marginTop: 20, paddingHorizontal: 20 },
   btnGhost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: C.line },
   btnText: { color: C.onOr, fontSize: 17, fontWeight: '700' },
   card: { backgroundColor: C.card, borderRadius: 16, padding: 16, marginTop: 12, borderWidth: 1, borderColor: C.line },
   errBox: { backgroundColor: C.redBg, borderRadius: 12, padding: 12, marginTop: 12 },
   link: { color: C.or, fontWeight: '600', fontSize: 15 },
   row: { flexDirection: 'row', alignItems: 'center' },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   header: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12, backgroundColor: C.ink },
   headerTitle: { color: '#EEF3F3', fontSize: 20, fontWeight: '700' },
   headerSub: { color: '#9FC3C9', fontSize: 13, marginTop: 2 },
-  tabs: { flexDirection: 'row', backgroundColor: C.card, borderTopWidth: 1, borderTopColor: C.line },
-  tab: { flex: 1, alignItems: 'center', paddingTop: 14, paddingBottom: 12 },
-  tabText: { color: C.mu, fontSize: 15, fontWeight: '600' },
+  tabs: { flexDirection: 'row', justifyContent: 'center', backgroundColor: C.card, borderTopWidth: 1, borderTopColor: C.line },
+  tab: { flex: 1, alignItems: 'center', paddingTop: 14, paddingBottom: 12, paddingHorizontal: 4, maxWidth: 220 },
+  tabText: { color: C.mu, fontSize: 14, fontWeight: '600' },
   tabOn: { color: C.ink },
   tabBar: { position: 'absolute', top: 0, left: '25%', right: '25%', height: 3, borderRadius: 2, backgroundColor: C.or },
-  pill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3, alignSelf: 'flex-start' },
+  pill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3, alignSelf: 'flex-start', flexShrink: 1 },
   banner: { backgroundColor: C.amberBg, paddingHorizontal: 20, paddingVertical: 8 },
 });

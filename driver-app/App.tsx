@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import { api, type MyRoutes, type TripView } from './src/api';
 import { flush, startTracking, stopTracking } from './src/locationTask';
@@ -32,13 +33,16 @@ export default function App() {
   }, []);
   useEffect(() => { void boot(); }, [boot]);
   return (
-    <View style={s.page}>
+    <SafeAreaProvider>
+    {/* Keeps clear of the notch, the status bar, the gesture bar and rounded corners in landscape. */}
+    <SafeAreaView style={s.page} edges={['top', 'bottom', 'left', 'right']}>
       <StatusBar style="dark" />
       {screen === 'loading' && <ActivityIndicator style={{ marginTop: 80 }} color={C.navy} />}
       {screen === 'signin' && <SignIn onDone={boot} />}
       {screen === 'routes' && <Routes name={name} onStarted={() => setScreen('trip')} onSignOut={async () => { await api.logout(); await token.clear(); setScreen('signin'); }} />}
       {screen === 'trip' && <Trip onEnded={() => setScreen('routes')} onSignIn={() => setScreen('signin')} />}
-    </View>
+    </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
@@ -123,7 +127,7 @@ function Routes({ name, onStarted, onSignOut }: { name: string; onStarted: () =>
       {data && !data.routes.length && <Text style={[s.card, s.mu]}>You are not on any route today. Please ask the school office.</Text>}
       {data?.routes.map((r) => (
         <View key={r.id} style={s.card}>
-          <View style={s.rowBetween}><Text style={s.h2}>{r.name}</Text><Text style={s.pill}>{r.role === 'main' ? 'Your route' : r.role === 'backup' ? 'Backup' : 'Given to you today'}</Text></View>
+          <View style={s.rowBetween}><Text style={[s.h2, { flex: 1 }]}>{r.name}</Text><Text style={s.pill} numberOfLines={1} maxFontSizeMultiplier={1.4}>{r.role === 'main' ? 'Your route' : r.role === 'backup' ? 'Backup' : 'Given to you today'}</Text></View>
           <Text style={s.mu}>{r.bus} · {r.stops} stops</Text>
           {!!r.note && <Text style={s.note}>{r.note}</Text>}
           {r.runningBy ? <Text style={s.note}>{r.runningBy} is running this route now.</Text> : (<>
@@ -190,7 +194,7 @@ function Trip({ onEnded, onSignIn }: { onEnded: () => void; onSignIn: () => void
       <View style={s.card}>
         {(view?.stops ?? []).map((x) => (
           <View key={x.id} style={[s.rowBetween, { paddingVertical: 8, borderBottomWidth: 1, borderColor: '#E4EAEA' }]}>
-            <Text style={{ fontWeight: x.id === view?.nextStopId ? '700' : '400', color: x.crossedAt ? C.green : '#0B1F22' }}>{x.crossedAt ? '✓ ' : ''}{x.name}</Text>
+            <Text style={{ flex: 1, fontWeight: x.id === view?.nextStopId ? '700' : '400', color: x.crossedAt ? C.green : '#0B1F22' }}>{x.crossedAt ? '✓ ' : ''}{x.name}</Text>
             <Text style={s.mu}>{x.crossedAt ? clock(x.crossedAt) : x.etaMinutes != null ? `${x.etaMinutes} min` : x.time}</Text>
           </View>
         ))}
@@ -202,20 +206,22 @@ function Trip({ onEnded, onSignIn }: { onEnded: () => void; onSignIn: () => void
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
-  return <View style={[s.card, { flex: 1, marginTop: 0 }]}><Text style={s.mu}>{label}</Text><Text style={s.h2}>{value}</Text></View>;
+  // Three side by side; they wrap to the next line on narrow phones or with large text.
+  return <View style={[s.card, { flexGrow: 1, flexBasis: 96, marginTop: 0 }]}><Text style={s.mu} numberOfLines={1} maxFontSizeMultiplier={1.4}>{label}</Text><Text style={s.h2} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.4}>{value}</Text></View>;
 }
 
 function Btn({ label, onPress, disabled, ghost, danger }: { label: string; onPress: () => void; disabled?: boolean; ghost?: boolean; danger?: boolean }) {
   return (
     <Pressable onPress={onPress} disabled={disabled} style={[s.btn, ghost && s.btnGhost, danger && { backgroundColor: C.red }, disabled && { opacity: 0.5 }]}>
-      <Text style={[s.btnText, ghost && { color: C.navy }]}>{label}</Text>
+      <Text style={[s.btnText, ghost && { color: C.navy }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.4}>{label}</Text>
     </Pressable>
   );
 }
 
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: C.bg },
-  pad: { padding: 20, paddingTop: 48, gap: 8 },
+  // On tablets and in landscape the content stays a readable column in the middle.
+  pad: { padding: 20, paddingTop: 24, gap: 8, width: '100%', maxWidth: 640, alignSelf: 'center' },
   h1: { fontSize: 26, fontWeight: '700', color: '#0B1F22' },
   h2: { fontSize: 18, fontWeight: '700', color: '#0B1F22' },
   eyebrow: { fontSize: 12, fontWeight: '700', letterSpacing: 1, color: C.mu, textTransform: 'uppercase' },
@@ -224,12 +230,12 @@ const s = StyleSheet.create({
   input: { backgroundColor: C.card, borderRadius: 12, borderWidth: 1, borderColor: '#CBD5D6', padding: 14, fontSize: 20, letterSpacing: 2 },
   err: { color: C.red, marginTop: 10 },
   card: { backgroundColor: C.card, borderRadius: 16, padding: 16, marginTop: 12, gap: 6 },
-  row: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   pill: { backgroundColor: '#E8EEEE', color: C.mu, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 99, fontSize: 12, overflow: 'hidden' },
   note: { backgroundColor: C.warnBg, color: C.warn, padding: 12, borderRadius: 12, marginTop: 8 },
   white: { color: '#fff', fontWeight: '600' },
-  btn: { backgroundColor: C.orange, borderRadius: 99, paddingVertical: 16, alignItems: 'center', marginTop: 14 },
+  btn: { backgroundColor: C.orange, borderRadius: 99, paddingVertical: 16, paddingHorizontal: 16, alignItems: 'center', marginTop: 14 },
   btnGhost: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: C.navy },
   btnText: { color: '#fff', fontWeight: '700', fontSize: 17 },
 });

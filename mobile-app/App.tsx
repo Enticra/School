@@ -41,7 +41,8 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar style={state === 'in' ? 'light' : 'dark'} />
-      <SafeAreaView style={[s.page, state === 'in' && { backgroundColor: C.ink }]} edges={['top']}>
+      {/* Screens with bottom tabs pad the bottom themselves; the others keep clear of the gesture bar here. */}
+      <SafeAreaView style={[s.page, state === 'in' && { backgroundColor: C.ink }]} edges={state === 'in' && role !== 'driver' && role !== 'enticra_admin' ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
         <View style={[s.page]}>
           {waking && <View style={s.banner}><Text style={{ color: C.amber }}>The school server is waking up. This can take up to a minute…</Text></View>}
           {state === 'loading' && <Loading />}
