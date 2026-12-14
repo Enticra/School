@@ -27,6 +27,18 @@
       },
       "predictiveBackGestureEnabled": false
     },
-    "plugins": ["expo-secure-store", "expo-status-bar"]
+    "plugins": [
+      "expo-secure-store",
+      "expo-status-bar"
+    ],
+    "owner": "enticras-team",
+    "updates": {
+      "url": "https://u.expo.dev/5ebf346b-a92c-40d6-af68-b2cde4e7a8ee"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "5ebf346b-a92c-40d6-af68-b2cde4e7a8ee"
+      }
+    }
   }
 }
