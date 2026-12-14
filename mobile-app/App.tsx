@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { ApiError, api, onServerWaking, type Me } from './src/api';
+import { ApiError, api, onServerWaking, type Config, type Me } from './src/api';
 import { token } from './src/store';
 import { Btn, C, ErrorBox, Loading, s } from './src/ui';
 import { StaffHome } from './src/staff';
@@ -66,13 +66,16 @@ function SignIn({ onDone }: { onDone: (me: Me) => void }) {
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [demo, setDemo] = useState(false);
-  useEffect(() => { api.config().then((c) => setDemo(c.devMode), () => {}); }, []);
+  const [config, setConfig] = useState<Config | null>(null);
+  useEffect(() => { api.config().then(setConfig, () => {}); }, []);
+  const demo = !!config?.devMode;
+  // Sample accounts to tap while the server runs in demo mode (no SMS is sent then; the code is 123456).
+  const samples = (config?.demoAccounts ?? []).filter((a) => ['teacher', 'principal', 'parent', 'student'].includes(a.role)).slice(0, 6);
 
   const go = async () => {
     setBusy(true); setError('');
     try {
-      if (!sent) { await api.requestCode(phone); setSent(true); }
+      if (!sent) { await api.requestCode(phone); setSent(true); if (demo) setCode('123456'); }
       else {
         const { token: t, ...me } = await api.verify(phone, code);
         await token.set(t);
@@ -88,16 +91,27 @@ function SignIn({ onDone }: { onDone: (me: Me) => void }) {
         <Text style={[s.h1, { marginTop: 6 }]}>Sign in</Text>
         <Text style={[s.mu, { marginTop: 6 }]}>Use the mobile number your school has for you. We send a 6-digit code by SMS.</Text>
         <Text style={s.label}>Mobile number</Text>
-        <TextInput style={s.input} keyboardType="number-pad" maxLength={10} value={phone} editable={!sent} placeholder="10 digits" placeholderTextColor={C.dim}
-          onChangeText={(t) => setPhone(t.replace(/\D/g, ''))} textContentType="telephoneNumber" autoComplete="tel" />
+        <TextInput style={s.input} keyboardType="phone-pad" value={phone} editable={!sent} placeholder="10 digits" placeholderTextColor={C.dim}
+          onChangeText={(t) => setPhone(t.replace(/\D/g, '').slice(-10))} textContentType="telephoneNumber" autoComplete="tel" />
         {sent && (<>
           <Text style={s.label}>Code from SMS</Text>
           <TextInput style={s.input} keyboardType="number-pad" maxLength={6} value={code} placeholder="6 digits" placeholderTextColor={C.dim} autoFocus
             onChangeText={(t) => setCode(t.replace(/\D/g, ''))} textContentType="oneTimeCode" autoComplete="sms-otp" />
-          {demo && <Text style={[s.small, { marginTop: 8 }]}>Sample school: the code is 123456.</Text>}
+          <Text style={[s.small, { marginTop: 8 }]}>{demo ? 'Demo mode: no SMS is sent. The code is 123456 (filled in for you).' : 'If this number is registered with the school, the code arrives in a few seconds. Not registered? Ask the school office to add it.'}</Text>
         </>)}
         {!!error && <ErrorBox message={error} />}
         <Btn label={sent ? 'Sign in' : 'Send code'} onPress={go} busy={busy} disabled={phone.length !== 10 || (sent && code.length !== 6)} />
+        {!sent && demo && samples.length > 0 && (
+          <View style={{ marginTop: 28 }}>
+            <Text style={s.label}>Demo mode: no SMS is sent. Tap a sample account, then Send code (the code is 123456).</Text>
+            {samples.map((a) => (
+              <Pressable key={a.phone} onPress={() => setPhone(a.phone)} style={[s.card, { marginTop: 8, paddingVertical: 12 }]}>
+                <Text style={{ color: C.tx, fontWeight: '600' }}>{a.name}</Text>
+                <Text style={s.small}>{a.role[0].toUpperCase() + a.role.slice(1)} · {a.school} · {a.phone}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
         {sent && <Pressable onPress={() => { setSent(false); setCode(''); setError(''); }}><Text style={[s.link, { marginTop: 16, textAlign: 'center' }]}>Change number</Text></Pressable>}
       </ScrollView>
     </KeyboardAvoidingView>

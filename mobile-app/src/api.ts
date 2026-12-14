@@ -11,7 +11,8 @@ export interface User { id: string; name: string; role: Role; title?: string; sc
 export interface School { id: string; name: string; shortName: string }
 export interface Child { id: string; name: string; classId: string; rollNo: number }
 export interface Me { user: User; school: School | null; children: Child[] }
-export interface Config { devMode: boolean }
+export interface DemoAccount { phone: string; name: string; role: Role; school: string }
+export interface Config { devMode: boolean; demoAccounts: DemoAccount[] }
 export interface ClassItem { id: string; label: string; students: number; teacher: string; classTeacherId: string; subjects: string[] }
 export interface AttendanceView {
   class: { id: string; label: string; classTeacherId: string };
@@ -80,7 +81,9 @@ async function send<T>(method: 'GET' | 'POST', path: string, body?: unknown, aut
       });
     } catch { /* no connection */ }
     const data = res ? await res.json().catch(() => undefined) : undefined;
-    if (res && !UNAVAILABLE.has(res.status) && data !== undefined) {
+    // A 502 with an error message comes from the API itself (for example, the SMS could not be sent), not from a sleeping server.
+    const fromApi = data !== undefined && (!UNAVAILABLE.has(res!.status) || typeof data?.error === 'string');
+    if (res && fromApi) {
       if (!res.ok) throw new ApiError(res.status, data.error ?? 'Something went wrong. Please try again.');
       return data as T;
     }
