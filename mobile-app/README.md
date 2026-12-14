@@ -9,7 +9,11 @@ uses the same server (`apps/api`), so everything stays in step with the website.
   the same way the website does (WhatsApp consent and quiet hours apply).
 - **Parents and students:** attendance %, today's mark, recent absences, test results, homework,
   and (parents) the school's messages. Parents with more than one child switch between them at the top.
-- Bus drivers use the separate `driver-app/`.
+- **School bus:** parents and students see their child's bus live on a map (Google Maps on Android,
+  Apple Maps on iPhone), the stops crossed, minutes to their stop and change notices, plus all routes.
+  The principal sees every route's trip today and can open each on the map; teachers see all routes.
+- **Bus drivers** can run a trip from this app while it stays open on screen (good for testing in
+  Expo Go). For trips with the screen locked, install the Enticra Driver app (`driver-app/`).
 
 This folder is a separate project, not part of the website's npm workspaces, so it never slows down
 the website or API builds.
@@ -46,6 +50,10 @@ npm run typecheck
 ```
 
 ## Install as a real app (later)
+
+Before an Android build, add a Google Maps Android API key at `android.config.googleMaps.apiKey`
+in `app.json` (Expo Go needs none).
+
 
 Expo Go is for trying it out. For an installable app with its own icon:
 

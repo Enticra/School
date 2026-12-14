@@ -126,3 +126,41 @@ export function addDays(iso: string, n: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 export const niceDate = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+
+// ---------------------------------------------------------------- school bus (same calls as the website's School bus pages)
+
+export interface BusStop { id: string; name: string; time: string; lat: number | null; lng: number | null }
+export interface TripStop extends BusStop { crossedAt: string | null; etaMinutes: number | null }
+export interface Trip {
+  id: string; direction: 'to_school' | 'from_school'; date: string; startedAt: string; endedAt: string | null;
+  bus: string; driver: string;
+  position: { lat: number; lng: number; at: string; accuracy: number | null } | null;
+  /** The newest location is over a minute old: show "Last updated at". */
+  stale: boolean;
+  nextStopId: string | null;
+  stops: TripStop[];
+}
+export interface BusNotice { id: string; routeName: string; date: string; note: string; lines: string[] }
+export type MyBusChild =
+  | { studentId: string; name: string; route: null }
+  | { studentId: string; name: string; route: { id: string; name: string }; stop: BusStop; bus: string; driver: string; trip: Trip | null; stops: BusStop[]; notices: BusNotice[] };
+export interface RouteSummary { id: string; name: string; bus: string; driver: string; changedToday: boolean; running: boolean; stops: { name: string; time: string }[] }
+export interface TransportToday { date: string; routes: { id: string; name: string; students: number; bus: string; driver: string; trip: Trip | null }[] }
+export interface DriverRoutes {
+  date: string;
+  activeTrip: (Trip & { routeId: string; routeName: string }) | null;
+  routes: { id: string; name: string; bus: string; role: 'main' | 'backup' | 'today'; runningBy: string | null; stops: number }[];
+}
+export interface Fix { lat: number; lng: number; at: string; accuracy?: number; speed?: number }
+
+export const busApi = {
+  myBus: () => rpc<MyBusChild[]>('myBus'),
+  allRoutes: () => rpc<RouteSummary[]>('allRoutes'),
+  transportToday: () => rpc<TransportToday>('transportToday'),
+  myRoutes: () => rpc<DriverRoutes>('myRoutes'),
+  startTrip: (routeId: string, direction: Trip['direction']) => rpc<Trip>('startTrip', [routeId, direction], false),
+  sendLocation: (tripId: string, fixes: Fix[]) => rpc<Trip & { ended: boolean }>('sendLocation', [tripId, fixes], false),
+  endTrip: (tripId: string) => rpc<{ ended: boolean }>('endTrip', [tripId], false),
+};
+
+export const clock = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) : '');

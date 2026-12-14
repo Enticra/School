@@ -7,6 +7,8 @@ import { token } from './src/store';
 import { Btn, C, ErrorBox, Loading, s } from './src/ui';
 import { StaffHome } from './src/staff';
 import { FamilyHome } from './src/family';
+import { DriverHome } from './src/bus';
+import { Header } from './src/staff';
 
 /**
  * Enticra School: the phone app for teachers, principals, parents and students. It signs in with the
@@ -47,10 +49,16 @@ export default function App() {
           {state === 'signin' && <SignIn onDone={(m) => { setMe(m); setState('in'); }} />}
           {state === 'in' && me && (role === 'teacher' || role === 'principal') && <StaffHome me={me} onSignOut={signOut} />}
           {state === 'in' && me && (role === 'parent' || role === 'student') && <FamilyHome me={me} onSignOut={signOut} />}
-          {state === 'in' && me && (role === 'driver' || role === 'enticra_admin') && (
+          {state === 'in' && me && role === 'driver' && (
+            <View style={{ flex: 1 }}>
+              <Header title={me.user.name} sub={['Bus driver', me.school?.shortName].filter(Boolean).join(' · ')} onSignOut={signOut} />
+              <View style={s.page}><DriverHome /></View>
+            </View>
+          )}
+          {state === 'in' && me && role === 'enticra_admin' && (
             <View style={[s.pad, { backgroundColor: C.bg, flex: 1 }]}>
               <Text style={s.h1}>Hello, {me.user.name}</Text>
-              <Text style={[s.mu, { marginTop: 8 }]}>{role === 'driver' ? 'Bus drivers use the Enticra Driver app, which keeps sharing the bus location in the background.' : 'Enticra staff use the website for school setup.'}</Text>
+              <Text style={[s.mu, { marginTop: 8 }]}>Enticra staff use the website for school setup.</Text>
               <Btn kind="ghost" label="Sign out" onPress={signOut} />
             </View>
           )}
@@ -70,7 +78,8 @@ function SignIn({ onDone }: { onDone: (me: Me) => void }) {
   useEffect(() => { api.config().then(setConfig, () => {}); }, []);
   const demo = !!config?.devMode;
   // Sample accounts to tap while the server runs in demo mode (no SMS is sent then; the code is 123456).
-  const samples = (config?.demoAccounts ?? []).filter((a) => ['teacher', 'principal', 'parent', 'student'].includes(a.role)).slice(0, 6);
+  const firstSchool = config?.demoAccounts.find((a) => a.role !== 'enticra_admin')?.school;
+  const samples = (config?.demoAccounts ?? []).filter((a) => a.school === firstSchool && ['teacher', 'principal', 'parent', 'student', 'driver'].includes(a.role)).slice(0, 8);
 
   const go = async () => {
     setBusy(true); setError('');

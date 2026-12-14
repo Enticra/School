@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
 import { addDays, api, niceDate, today, type AttendanceView, type ClassItem, type HomeworkItem, type Mark, type Me } from './api';
 import { Btn, C, Card, Empty, ErrorBox, Loading, Pill, Tabs, s } from './ui';
+import { StaffBus } from './bus';
 
 /** Teachers and principals: take attendance and set homework. */
 export function StaffHome({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
-  const [tab, setTab] = useState<'attendance' | 'homework'>('attendance');
+  const [tab, setTab] = useState<'attendance' | 'homework' | 'bus'>('attendance');
   const [classes, setClasses] = useState<ClassItem[] | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => { setError(''); api.listClasses().then(setClasses, (e: Error) => setError(e.message)); }, []);
@@ -14,12 +15,13 @@ export function StaffHome({ me, onSignOut }: { me: Me; onSignOut: () => void }) 
     <View style={{ flex: 1 }}>
       <Header title={me.user.name} sub={[me.user.role === 'principal' ? 'Principal' : me.user.title ?? 'Teacher', me.school?.shortName].filter(Boolean).join(' · ')} onSignOut={onSignOut} />
       <View style={[s.page]}>
-        {error ? <View style={s.pad}><ErrorBox message={error} onRetry={load} /></View>
+        {tab === 'bus' ? <StaffBus me={me} />
+          : error ? <View style={s.pad}><ErrorBox message={error} onRetry={load} /></View>
           : !classes ? <Loading />
           : classes.length === 0 ? <Empty text="No classes are linked to your account yet. Ask the principal." />
           : tab === 'attendance' ? <Attendance me={me} classes={classes} /> : <HomeworkTab classes={classes} mySubjects={me.user.subjects ?? []} />}
       </View>
-      <Tabs tabs={[{ id: 'attendance', label: 'Attendance' }, { id: 'homework', label: 'Homework' }]} value={tab} onChange={setTab} />
+      <Tabs tabs={[{ id: 'attendance', label: 'Attendance' }, { id: 'homework', label: 'Homework' }, { id: 'bus', label: 'Bus' }]} value={tab} onChange={setTab} />
     </View>
   );
 }

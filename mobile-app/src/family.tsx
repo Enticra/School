@@ -3,8 +3,9 @@ import { RefreshControl, ScrollView, Text, View } from 'react-native';
 import { api, niceDate, today, type HomeworkItem, type MessageItem, type Me, type StudentView } from './api';
 import { C, Card, Empty, ErrorBox, Loading, Pill, Tabs, s } from './ui';
 import { Chips, Header } from './staff';
+import { ParentBus } from './bus';
 
-type Tab = 'child' | 'homework' | 'messages';
+type Tab = 'child' | 'bus' | 'homework' | 'messages';
 
 /** Parents and students: attendance, marks, homework and the school's messages. */
 export function FamilyHome({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
@@ -16,13 +17,15 @@ export function FamilyHome({ me, onSignOut }: { me: Me; onSignOut: () => void })
     <View style={{ flex: 1 }}>
       <Header title={me.user.name} sub={[parent ? 'Parent' : 'Student', me.school?.shortName].filter(Boolean).join(' · ')} onSignOut={onSignOut} />
       <View style={s.page}>
+        {tab === 'bus' ? <ParentBus /> : (<>
         {kids.length > 1 && <View style={{ paddingHorizontal: 20, paddingTop: 12 }}><Chips items={kids.map((k) => ({ id: k.id, label: k.name.split(' ')[0] }))} value={childId} onChange={setChildId} /></View>}
         {!childId ? <Empty text="No student is linked to this number yet. Please contact the school office." />
           : tab === 'child' ? <ChildView key={childId} id={childId} />
           : tab === 'homework' ? <HomeworkList key={childId} classId={kids.find((k) => k.id === childId)!.classId} />
           : <Messages key={childId} studentId={childId} />}
+        </>)}
       </View>
-      <Tabs<Tab> tabs={[{ id: 'child', label: parent ? 'My child' : 'Me' }, { id: 'homework', label: 'Homework' }, ...(parent ? [{ id: 'messages' as const, label: 'Messages' }] : [])]} value={tab} onChange={setTab} />
+      <Tabs<Tab> tabs={[{ id: 'child', label: parent ? 'My child' : 'Me' }, { id: 'bus', label: 'Bus' }, { id: 'homework', label: 'Homework' }, ...(parent ? [{ id: 'messages' as const, label: 'Messages' }] : [])]} value={tab} onChange={setTab} />
     </View>
   );
 }
