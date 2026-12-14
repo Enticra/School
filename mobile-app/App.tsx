@@ -78,8 +78,13 @@ function SignIn({ onDone }: { onDone: (me: Me) => void }) {
   useEffect(() => { api.config().then(setConfig, () => {}); }, []);
   const demo = !!config?.devMode;
   // Sample accounts to tap while the server runs in demo mode (no SMS is sent then; the code is 123456).
-  const firstSchool = config?.demoAccounts.find((a) => a.role !== 'enticra_admin')?.school;
-  const samples = (config?.demoAccounts ?? []).filter((a) => a.school === firstSchool && ['teacher', 'principal', 'parent', 'student', 'driver'].includes(a.role)).slice(0, 8);
+  // Up to two of each kind of account from the first sample school, so drivers are never cut off the end of the list.
+  const accounts = config?.demoAccounts ?? [];
+  const firstSchool = accounts.find((a) => a.role !== 'enticra_admin')?.school;
+  const samples = (['principal', 'teacher', 'parent', 'student', 'driver'] as const).flatMap((role) => {
+    const mine = accounts.filter((a) => a.role === role);
+    return (mine.some((a) => a.school === firstSchool) ? mine.filter((a) => a.school === firstSchool) : mine).slice(0, 2);
+  });
 
   const go = async () => {
     setBusy(true); setError('');
@@ -112,7 +117,7 @@ function SignIn({ onDone }: { onDone: (me: Me) => void }) {
         <Btn label={sent ? 'Sign in' : 'Send code'} onPress={go} busy={busy} disabled={phone.length !== 10 || (sent && code.length !== 6)} />
         {!sent && demo && samples.length > 0 && (
           <View style={{ marginTop: 28 }}>
-            <Text style={s.label}>Demo mode: no SMS is sent. Tap a sample account, then Send code (the code is 123456).</Text>
+            <Text style={s.label}>Demo mode: no SMS is sent and the code is always 123456. Tap a sample account, or type any number the school added (for example a driver added on the website), then Send code.</Text>
             {samples.map((a) => (
               <Pressable key={a.phone} onPress={() => setPhone(a.phone)} style={[s.card, { marginTop: 8, paddingVertical: 12 }]}>
                 <Text style={{ color: C.tx, fontWeight: '600' }}>{a.name}</Text>
