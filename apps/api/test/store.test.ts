@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Portal } from '@enticra/core';
+import { Portal, addSampleTransport } from '@enticra/core';
 import { connect, openStore, type Sql } from '../src/store';
 
 // Runs against the built-in PostgreSQL (PGlite). Set TEST_DATABASE_URL to also run against a real server.
@@ -40,6 +40,36 @@ describe.each(targets)('database store (%s)', (_name, target) => {
       expect(store.db.marks.length).toBe(seedCounts.marks);
       expect(store.db.students[0].name).toBe('Renamed In Test');
       expect(store.db.audit.at(-1)!.id).toBe('aud_test');
+      await store.close();
+    } finally { await t.done(); }
+  });
+
+  it('adds the sample bus data once to data saved before bus tracking, keeping everything else', async () => {
+    const t = await target();
+    try {
+      let store = await openStore(await t.open(), quiet);
+      // Data from before bus tracking: no buses, routes or drivers, and one student has left since.
+      store.db.users = store.db.users.filter((u) => u.role !== 'driver');
+      store.db.buses = []; store.db.busRoutes = [];
+      const gone = 'stu_cls_s1_10a_2';
+      store.db.students = store.db.students.filter((x) => x.id !== gone);
+      store.db.students[0].name = 'Kept Name';
+      store.save();
+      await store.close();
+
+      store = await openStore(await t.open(), quiet);
+      const added = addSampleTransport(store.db);
+      expect(added.routes).toBeGreaterThan(0);
+      expect(added.drivers).toBeGreaterThan(0);
+      expect(addSampleTransport(store.db)).toEqual({ buses: 0, drivers: 0, routes: 0 });
+      expect(store.db.busRoutes.flatMap((r) => r.stops.flatMap((x) => x.studentIds))).not.toContain(gone);
+      store.save();
+      await store.close();
+
+      store = await openStore(await t.open(), quiet);
+      expect(store.db.busRoutes.length).toBe(added.routes);
+      expect(store.db.users.some((u) => u.role === 'driver' && u.phone === '9840012121')).toBe(true);
+      expect(store.db.students[0].name).toBe('Kept Name');
       await store.close();
     } finally { await t.done(); }
   });

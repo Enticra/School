@@ -638,3 +638,32 @@ export function createSeed(now: Date = new Date()): Db {
     meta: { seededAt: now.toISOString(), seedVersion: SEED_VERSION },
   };
 }
+
+/**
+ * Demo servers whose data was started before bus tracking existed have no buses, drivers or routes.
+ * This adds the sample ones for the sample schools still in the data, once, and changes nothing else:
+ * it does nothing if any bus route or driver exists, skips phones already in use and students that
+ * are gone. Only for demo login (sample data); returns what it added.
+ */
+export function addSampleTransport(db: Db, sample: Db = createSeed()): { buses: number; drivers: number; routes: number } {
+  const none = { buses: 0, drivers: 0, routes: 0 };
+  if ((db.busRoutes ?? []).length || db.users.some((u) => u.role === 'driver')) return none;
+  const schools = new Set(db.schools.map((x) => x.id));
+  const students = new Set(db.students.map((x) => x.id));
+  const phones = new Set(db.users.map((u) => u.phone));
+  const drivers = sample.users.filter((u) => u.role === 'driver' && u.schoolId && schools.has(u.schoolId) && !phones.has(u.phone));
+  const driverIds = new Set(drivers.map((d) => d.id));
+  const buses = sample.buses.filter((b) => schools.has(b.schoolId) && !(db.buses ?? []).some((x) => x.id === b.id));
+  const busIds = new Set([...buses.map((b) => b.id), ...(db.buses ?? []).map((b) => b.id)]);
+  const routes = sample.busRoutes.filter((r) => schools.has(r.schoolId)).map((r) => ({
+    ...r,
+    busId: r.busId && busIds.has(r.busId) ? r.busId : null,
+    driverId: r.driverId && driverIds.has(r.driverId) ? r.driverId : null,
+    backupDriverId: r.backupDriverId && driverIds.has(r.backupDriverId) ? r.backupDriverId : null,
+    stops: r.stops.map((s) => ({ ...s, studentIds: s.studentIds.filter((id) => students.has(id)) })),
+  }));
+  db.users.push(...drivers);
+  db.buses = [...(db.buses ?? []), ...buses];
+  db.busRoutes = [...(db.busRoutes ?? []), ...routes];
+  return { buses: buses.length, drivers: drivers.length, routes: routes.length };
+}

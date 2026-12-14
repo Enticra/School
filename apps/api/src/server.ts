@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mockGrader, type OutboundMessage } from '@enticra/core';
+import { addSampleTransport, mockGrader, type OutboundMessage } from '@enticra/core';
 import { createApp } from './app';
 import { createClaudeGrader } from './claudeGrader';
 import { createClaudeSplitter } from './claudeSplitter';
@@ -23,6 +23,11 @@ mkdirSync(dataDir, { recursive: true });
 // Data lives in PostgreSQL: DATABASE_URL if set, otherwise a built-in PostgreSQL in DATA_DIR/pgdata.
 // Sample data is loaded only into an empty database; every change is saved automatically.
 const store = await openStoreFromEnv(process.env, dataDir);
+// Demo servers started before bus tracking existed get the sample buses, drivers and routes once (nothing else changes).
+if (devMode) {
+  const added = addSampleTransport(store.db);
+  if (added.routes || added.drivers || added.buses) { store.save(); console.log(`[db] added sample bus data: ${added.buses} buses, ${added.drivers} drivers, ${added.routes} routes`); }
+}
 const grader = process.env.ANTHROPIC_API_KEY ? createClaudeGrader({ model: process.env.GRADER_MODEL }) : mockGrader;
 // Without a key, a class PDF can still be split when each script has a typed cover sheet.
 const splitter = process.env.ANTHROPIC_API_KEY ? createClaudeSplitter({ model: process.env.GRADER_MODEL }) : undefined;
