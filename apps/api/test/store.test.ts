@@ -54,6 +54,8 @@ describe.each(targets)('database store (%s)', (_name, target) => {
       const gone = 'stu_cls_s1_10a_2';
       store.db.students = store.db.students.filter((x) => x.id !== gone);
       store.db.students[0].name = 'Kept Name';
+      // The school already added its own driver on the website.
+      store.db.users.push({ id: 'u_own_driver', schoolId: store.db.schools[0].id, role: 'driver', name: 'Own Driver', phone: '9876501234', listed: false });
       store.save();
       await store.close();
 
@@ -70,6 +72,8 @@ describe.each(targets)('database store (%s)', (_name, target) => {
       expect(store.db.busRoutes.length).toBe(added.routes);
       expect(store.db.users.some((u) => u.role === 'driver' && u.phone === '9840012121')).toBe(true);
       expect(store.db.students[0].name).toBe('Kept Name');
+      expect(store.db.users.some((u) => u.id === 'u_own_driver')).toBe(true);
+      expect(addSampleTransport(store.db)).toEqual({ buses: 0, drivers: 0, routes: 0 });
       await store.close();
     } finally { await t.done(); }
   });

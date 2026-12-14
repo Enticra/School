@@ -25,8 +25,10 @@ mkdirSync(dataDir, { recursive: true });
 const store = await openStoreFromEnv(process.env, dataDir);
 // Demo servers started before bus tracking existed get the sample buses, drivers and routes once (nothing else changes).
 if (devMode) {
+  const first = !store.db.meta?.sampleTransportAdded;
   const added = addSampleTransport(store.db);
-  if (added.routes || added.drivers || added.buses) { store.save(); console.log(`[db] added sample bus data: ${added.buses} buses, ${added.drivers} drivers, ${added.routes} routes`); }
+  if (first) store.save();
+  if (added.routes || added.drivers || added.buses) { console.log(`[db] added sample bus data: ${added.buses} buses, ${added.drivers} drivers, ${added.routes} routes`); }
 }
 const grader = process.env.ANTHROPIC_API_KEY ? createClaudeGrader({ model: process.env.GRADER_MODEL }) : mockGrader;
 // Without a key, a class PDF can still be split when each script has a typed cover sheet.

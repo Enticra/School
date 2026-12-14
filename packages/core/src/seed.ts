@@ -640,30 +640,38 @@ export function createSeed(now: Date = new Date()): Db {
 }
 
 /**
- * Demo servers whose data was started before bus tracking existed have no buses, drivers or routes.
- * This adds the sample ones for the sample schools still in the data, once, and changes nothing else:
- * it does nothing if any bus route or driver exists, skips phones already in use and students that
- * are gone. Only for demo login (sample data); returns what it added.
+ * Demo servers whose data was started before bus tracking have no sample buses, drivers or routes.
+ * This adds the ones that are missing (by id) for the sample schools still in the data, once: it is
+ * remembered in meta, so routes removed later on purpose do not come back. Nothing else changes:
+ * buses, drivers and routes the school added stay as they are, phones already in use and students
+ * that are gone are skipped. Only for demo login (sample data); returns what it added.
  */
 export function addSampleTransport(db: Db, sample: Db = createSeed()): { buses: number; drivers: number; routes: number } {
   const none = { buses: 0, drivers: 0, routes: 0 };
-  if ((db.busRoutes ?? []).length || db.users.some((u) => u.role === 'driver')) return none;
+  db.meta ??= { seededAt: '', seedVersion: 0 };
+  if (db.meta.sampleTransportAdded) return none;
+  db.buses ??= []; db.busRoutes ??= [];
   const schools = new Set(db.schools.map((x) => x.id));
   const students = new Set(db.students.map((x) => x.id));
+  const userIds = new Set(db.users.map((u) => u.id));
   const phones = new Set(db.users.map((u) => u.phone));
-  const drivers = sample.users.filter((u) => u.role === 'driver' && u.schoolId && schools.has(u.schoolId) && !phones.has(u.phone));
-  const driverIds = new Set(drivers.map((d) => d.id));
-  const buses = sample.buses.filter((b) => schools.has(b.schoolId) && !(db.buses ?? []).some((x) => x.id === b.id));
-  const busIds = new Set([...buses.map((b) => b.id), ...(db.buses ?? []).map((b) => b.id)]);
-  const routes = sample.busRoutes.filter((r) => schools.has(r.schoolId)).map((r) => ({
+  const drivers = sample.users.filter((u) => u.role === 'driver' && u.schoolId && schools.has(u.schoolId) && !userIds.has(u.id) && !phones.has(u.phone));
+  const driverIds = new Set([...drivers.map((d) => d.id), ...db.users.filter((u) => u.role === 'driver').map((u) => u.id)]);
+  const busIdsBefore = new Set(db.buses.map((b) => b.id));
+  const buses = sample.buses.filter((b) => schools.has(b.schoolId) && !busIdsBefore.has(b.id));
+  const busIds = new Set([...buses.map((b) => b.id), ...busIdsBefore]);
+  const routeIds = new Set(db.busRoutes.map((r) => r.id));
+  const routes = sample.busRoutes.filter((r) => schools.has(r.schoolId) && !routeIds.has(r.id)).map((r) => ({
     ...r,
     busId: r.busId && busIds.has(r.busId) ? r.busId : null,
     driverId: r.driverId && driverIds.has(r.driverId) ? r.driverId : null,
     backupDriverId: r.backupDriverId && driverIds.has(r.backupDriverId) ? r.backupDriverId : null,
-    stops: r.stops.map((s) => ({ ...s, studentIds: s.studentIds.filter((id) => students.has(id)) })),
+    // A student belongs to one stop in the school: skip students the school already put on a route.
+    stops: r.stops.map((x) => ({ ...x, studentIds: x.studentIds.filter((id) => students.has(id) && !db.busRoutes.some((o) => o.stops.some((y) => y.studentIds.includes(id)))) })),
   }));
   db.users.push(...drivers);
-  db.buses = [...(db.buses ?? []), ...buses];
-  db.busRoutes = [...(db.busRoutes ?? []), ...routes];
+  db.buses.push(...buses);
+  db.busRoutes.push(...routes);
+  db.meta.sampleTransportAdded = new Date().toISOString();
   return { buses: buses.length, drivers: drivers.length, routes: routes.length };
 }

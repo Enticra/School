@@ -469,5 +469,5 @@ export interface Db {
   scripts: AnswerScript[];
   messages: OutboundMessage[];
   audit: AuditEntry[];
-  meta: { seededAt: string; seedVersion: number };
+  meta: { seededAt: string; seedVersion: number; /** Set once the sample bus data was added to data from before bus tracking. */ sampleTransportAdded?: string };
 }
