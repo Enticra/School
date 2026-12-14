@@ -1,0 +1,105 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { ApiError, api, onServerWaking, type Me } from './src/api';
+import { token } from './src/store';
+import { Btn, C, ErrorBox, Loading, s } from './src/ui';
+import { StaffHome } from './src/staff';
+import { FamilyHome } from './src/family';
+
+/**
+ * Enticra School: the phone app for teachers, principals, parents and students. It signs in with the
+ * same mobile number and SMS code as the website and uses the same server (apps/api).
+ */
+export default function App() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [state, setState] = useState<'loading' | 'signin' | 'in' | 'offline'>('loading');
+  const [error, setError] = useState('');
+  const [waking, setWaking] = useState(false);
+  useEffect(() => onServerWaking(setWaking), []);
+
+  const boot = useCallback(async () => {
+    setState('loading'); setError('');
+    if (!(await token.get())) { setState('signin'); return; }
+    try { setMe(await api.me()); setState('in'); }
+    catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) { await token.clear(); setState('signin'); return; }
+      setError((e as Error).message); setState('offline');
+    }
+  }, []);
+  useEffect(() => { void boot(); }, [boot]);
+
+  const signOut = () => Alert.alert('Sign out?', '', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Sign out', style: 'destructive', onPress: async () => { await api.logout(); await token.clear(); setMe(null); setState('signin'); } },
+  ]);
+
+  const role = me?.user.role;
+  return (
+    <SafeAreaProvider>
+      <StatusBar style={state === 'in' ? 'light' : 'dark'} />
+      <SafeAreaView style={[s.page, state === 'in' && { backgroundColor: C.ink }]} edges={['top']}>
+        <View style={[s.page]}>
+          {waking && <View style={s.banner}><Text style={{ color: C.amber }}>The school server is waking up. This can take up to a minute…</Text></View>}
+          {state === 'loading' && <Loading />}
+          {state === 'offline' && <View style={s.pad}><ErrorBox message={error} onRetry={boot} /></View>}
+          {state === 'signin' && <SignIn onDone={(m) => { setMe(m); setState('in'); }} />}
+          {state === 'in' && me && (role === 'teacher' || role === 'principal') && <StaffHome me={me} onSignOut={signOut} />}
+          {state === 'in' && me && (role === 'parent' || role === 'student') && <FamilyHome me={me} onSignOut={signOut} />}
+          {state === 'in' && me && (role === 'driver' || role === 'enticra_admin') && (
+            <View style={[s.pad, { backgroundColor: C.bg, flex: 1 }]}>
+              <Text style={s.h1}>Hello, {me.user.name}</Text>
+              <Text style={[s.mu, { marginTop: 8 }]}>{role === 'driver' ? 'Bus drivers use the Enticra Driver app, which keeps sharing the bus location in the background.' : 'Enticra staff use the website for school setup.'}</Text>
+              <Btn kind="ghost" label="Sign out" onPress={signOut} />
+            </View>
+          )}
+        </View>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+
+function SignIn({ onDone }: { onDone: (me: Me) => void }) {
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [demo, setDemo] = useState(false);
+  useEffect(() => { api.config().then((c) => setDemo(c.devMode), () => {}); }, []);
+
+  const go = async () => {
+    setBusy(true); setError('');
+    try {
+      if (!sent) { await api.requestCode(phone); setSent(true); }
+      else {
+        const { token: t, ...me } = await api.verify(phone, code);
+        await token.set(t);
+        onDone(me);
+      }
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+
+  return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={[s.pad, { paddingTop: 48 }]} keyboardShouldPersistTaps="handled">
+        <Text style={[s.small, { color: C.or, fontWeight: '700', letterSpacing: 1 }]}>ENTICRA SCHOOL</Text>
+        <Text style={[s.h1, { marginTop: 6 }]}>Sign in</Text>
+        <Text style={[s.mu, { marginTop: 6 }]}>Use the mobile number your school has for you. We send a 6-digit code by SMS.</Text>
+        <Text style={s.label}>Mobile number</Text>
+        <TextInput style={s.input} keyboardType="number-pad" maxLength={10} value={phone} editable={!sent} placeholder="10 digits" placeholderTextColor={C.dim}
+          onChangeText={(t) => setPhone(t.replace(/\D/g, ''))} textContentType="telephoneNumber" autoComplete="tel" />
+        {sent && (<>
+          <Text style={s.label}>Code from SMS</Text>
+          <TextInput style={s.input} keyboardType="number-pad" maxLength={6} value={code} placeholder="6 digits" placeholderTextColor={C.dim} autoFocus
+            onChangeText={(t) => setCode(t.replace(/\D/g, ''))} textContentType="oneTimeCode" autoComplete="sms-otp" />
+          {demo && <Text style={[s.small, { marginTop: 8 }]}>Sample school: the code is 123456.</Text>}
+        </>)}
+        {!!error && <ErrorBox message={error} />}
+        <Btn label={sent ? 'Sign in' : 'Send code'} onPress={go} busy={busy} disabled={phone.length !== 10 || (sent && code.length !== 6)} />
+        {sent && <Pressable onPress={() => { setSent(false); setCode(''); setError(''); }}><Text style={[s.link, { marginTop: 16, textAlign: 'center' }]}>Change number</Text></Pressable>}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}

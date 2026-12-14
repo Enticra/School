@@ -1,0 +1,89 @@
+# Publishes the phone app (mobile-app/) to Expo as an EAS Update on the "preview" channel, so it
+# opens in the Expo Go app. Runs when mobile-app/ changes on main, or by hand (Actions > Mobile app >
+# Run workflow). Needs the EXPO_TOKEN repository secret (expo.dev > Account settings > Access tokens).
+# The QR code to scan is in the run's summary. It does not touch the website or API deploys.
+name: Mobile app
+
+on:
+  push:
+    branches: [main]
+    paths: ['mobile-app/**', '.github/workflows/mobile.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-app-update
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mobile-app
+    env:
+      # app.json is changed on the runner only (project id, update URL); never committed from here.
+      EAS_NO_VCS: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile-app/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+
+      - name: Check for EXPO_TOKEN
+        id: token
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -n "$EXPO_TOKEN" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::warning::Add the EXPO_TOKEN secret (Settings > Secrets and variables > Actions) to publish the app."; fi
+
+      - uses: expo/expo-github-action@v8
+        if: steps.token.outputs.ok == 'true'
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Link the Expo project (creates it on expo.dev the first time)
+        if: steps.token.outputs.ok == 'true'
+        run: eas init --non-interactive --force
+
+      - name: Publish the update
+        if: steps.token.outputs.ok == 'true'
+        run: eas update --channel preview --environment preview --message "Commit ${GITHUB_SHA::7}" --non-interactive --json > update.json
+
+      - name: Show the QR code
+        if: steps.token.outputs.ok == 'true'
+        run: |
+          node -e '
+            const fs = require("fs");
+            const updates = JSON.parse(fs.readFileSync("update.json", "utf8"));
+            const exp = JSON.parse(fs.readFileSync("app.json", "utf8")).expo;
+            const projectId = exp.extra.eas.projectId;
+            const q = (p) => "https://qr.expo.dev/eas-update?" + new URLSearchParams(p);
+            const latest = { projectId, runtimeVersion: exp.runtimeVersion, channel: "preview" };
+            const thisOne = { projectId, groupId: updates[0].group };
+            const out = [
+              "## Open Enticra School in Expo Go",
+              "",
+              "Scan with the Expo Go app (Android) or the Camera app (iPhone). This code always opens the newest version:",
+              "",
+              `![QR code](${q(latest)})`,
+              "",
+              `Link: ${q({ ...latest, format: "url" })}`,
+              "",
+              `This exact version: [QR](${q(thisOne)}) · Project id: \`${projectId}\` · Runtime: \`${exp.runtimeVersion}\``,
+              "",
+            ].join("\n");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out);
+            console.log(out);
+          '
