@@ -1,0 +1,70 @@
+# Builds the Enticra Driver Android app (driver-app/) as an .apk on Expo's build service, using the
+# EXPO_TOKEN secret. Run it by hand: Actions > Driver app APK > Run workflow. The download link for
+# drivers is in the run's summary (and on expo.dev under the enticra-driver project, Builds).
+# Each run uses one build from the Expo plan's monthly allowance, so it does not run on every push.
+name: Driver app APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: driver-app-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: driver-app
+    env:
+      # app.json is changed on the runner only (project id); never committed from here.
+      EAS_NO_VCS: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: driver-app/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Link the Expo project (creates enticra-driver on expo.dev the first time)
+        run: eas init --non-interactive --force
+
+      - name: Build the APK on Expo (waits for the build to finish)
+        run: eas build --platform android --profile preview --non-interactive --wait --json > build.json
+
+      - name: Show the download link
+        run: |
+          node -e '
+            const fs = require("fs");
+            const b = JSON.parse(fs.readFileSync("build.json", "utf8"))[0];
+            const apk = b.artifacts && (b.artifacts.applicationArchiveUrl || b.artifacts.buildUrl);
+            const owner = b.project && b.project.ownerAccount ? b.project.ownerAccount.name : "enticras-team";
+            const page = `https://expo.dev/accounts/${owner}/projects/${(b.project && b.project.slug) || "enticra-driver"}/builds/${b.id}`;
+            const out = [
+              "## Enticra Driver APK",
+              "",
+              `Status: **${b.status}** · version ${b.appVersion} (${b.appBuildVersion})`,
+              "",
+              `Download (.apk): ${apk}`,
+              "",
+              `Install page with QR code (send this link to drivers): ${page}`,
+              "",
+            ].join("\n");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out);
+            console.log(out);
+          '
