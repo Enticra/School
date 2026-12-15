@@ -27,7 +27,17 @@ export interface MyRoutes {
 }
 export interface Me { user: { id: string; name: string; role: string } }
 
+export interface DemoAccount { phone: string; name: string; role: string; school: string }
+
+/** Server settings: in demo mode (no SMS sent, code 123456) it lists the sample accounts. */
+async function config(): Promise<{ devMode: boolean; demoAccounts: DemoAccount[] }> {
+  const res = await fetch(`${API_BASE}/api/config`);
+  if (!res.ok) throw new ApiError(res.status, 'The school server is starting. Try again in a minute.');
+  return res.json();
+}
+
 export const api = {
+  config,
   requestCode: (phone: string) => post<{ sent: boolean }>('/api/auth/request', { phone }, false),
   verify: (phone: string, code: string) => post<{ token: string } & Me>('/api/auth/verify', { phone, code }, false),
   logout: () => post('/api/auth/logout', {}).catch(() => {}),

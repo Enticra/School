@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, AppState, Linking, Pressable, ScrollView, Sty
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import { api, type MyRoutes, type TripView } from './src/api';
+import { api, type DemoAccount, type MyRoutes, type TripView } from './src/api';
 import { flush, startTracking, stopTracking } from './src/locationTask';
 import { status, token, trip, type ActiveTrip, type TripStatus } from './src/store';
 
@@ -52,10 +52,24 @@ function SignIn({ onDone }: { onDone: () => void }) {
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Demo mode (no real SMS yet): the server lists sample drivers and every code is 123456.
+  const [demo, setDemo] = useState<{ on: boolean; drivers: DemoAccount[] }>({ on: false, drivers: [] });
+  const loadDemo = useCallback(() => { api.config().then((c) => setDemo({ on: c.devMode, drivers: c.demoAccounts.filter((a) => a.role === 'driver') }), () => {}); }, []);
+  useEffect(loadDemo, [loadDemo]);
+  const signInAs = async (p: string) => {
+    setBusy(true); setError(''); setPhone(p);
+    try {
+      await api.requestCode(p);
+      const r = await api.verify(p, '123456');
+      if (r.user.role !== 'driver') { setError('This number is not a bus driver. Ask the school office.'); return; }
+      await token.set(r.token);
+      onDone();
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
   const go = async () => {
     setBusy(true); setError('');
     try {
-      if (!sent) { await api.requestCode(phone); setSent(true); }
+      if (!sent) { await api.requestCode(phone); setSent(true); if (demo.on) setCode('123456'); }
       else {
         const r = await api.verify(phone, code);
         if (r.user.role !== 'driver') { setError('This number is not a bus driver. Ask the school office.'); return; }
@@ -69,7 +83,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
       <Text style={s.h1}>Enticra Driver</Text>
       <Text style={s.mu}>Sign in with the mobile number the school office added for you.</Text>
       <Text style={s.label}>Mobile number</Text>
-      <TextInput style={s.input} keyboardType="number-pad" maxLength={10} value={phone} onChangeText={(t) => setPhone(t.replace(/\D/g, ''))} editable={!sent} placeholder="10 digits" />
+      <TextInput style={s.input} keyboardType="phone-pad" value={phone} onChangeText={(t) => setPhone(t.replace(/\D/g, '').slice(-10))} editable={!sent} placeholder="10 digits" />
       {sent && (<>
         <Text style={s.label}>Code from SMS</Text>
         <TextInput style={s.input} keyboardType="number-pad" maxLength={6} value={code} onChangeText={(t) => setCode(t.replace(/\D/g, ''))} placeholder="6 digits" autoFocus />
@@ -77,6 +91,18 @@ function SignIn({ onDone }: { onDone: () => void }) {
       {!!error && <Text style={s.err}>{error}</Text>}
       <Btn label={sent ? 'Sign in' : 'Send code'} onPress={go} disabled={busy || phone.length !== 10 || (sent && code.length !== 6)} />
       {sent && <Pressable onPress={() => { setSent(false); setCode(''); }}><Text style={[s.mu, { marginTop: 14, textAlign: 'center' }]}>Change number</Text></Pressable>}
+      {sent && demo.on && <Text style={[s.mu, { marginTop: 8 }]}>Demo mode: no SMS is sent. The code is 123456 (filled in for you).</Text>}
+      {!sent && demo.on && (
+        <View style={{ marginTop: 20, gap: 8 }}>
+          <Text style={s.label}>Demo mode: no SMS is sent. Tap a sample driver to sign in, or type a driver's number above (the code is 123456).</Text>
+          {demo.drivers.map((d) => (
+            <Pressable key={d.phone} onPress={() => signInAs(d.phone)} disabled={busy} style={[s.card, { marginTop: 0 }]}>
+              <Text style={s.h2}>{d.name}</Text>
+              <Text style={s.mu}>Bus driver · {d.school} · {d.phone}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
     </ScrollView>
   );
 }
